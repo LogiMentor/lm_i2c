@@ -5,14 +5,16 @@
 """Compile schema-v1 JSON into a static lm_i2c_sequencer program."""
 
 import argparse
+import errno
 import json
+import os
 import re
+import secrets
 import sys
 from dataclasses import dataclass, replace
 from enum import Enum, IntEnum, auto
 from pathlib import Path
-from stat import S_ISREG
-from tempfile import NamedTemporaryFile
+from stat import S_IMODE, S_ISLNK, S_ISREG
 
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_MS = 65535
@@ -42,6 +44,8 @@ class ConfigError(Exception):
     def __init__(self, category: str, path: str, message: str):
         self.category = category
         self.path = path
+        # Secondary problems, such as temporary-file cleanup, reported after the error.
+        self.warnings: tuple[str, ...] = ()
         super().__init__(f"{category}: {path}: {message}")
 
 
@@ -494,58 +498,159 @@ def inspect_program(program: Program) -> str:
     )
 
 
-def write_output(input_path: Path, output: Path, content: str, force: bool) -> str:
-    path = ascii(output.name)
-    temporary = None
-    data = content.encode("utf-8")
-    try:
-        try:
-            same_path = output.resolve() == input_path.resolve()
-        except RuntimeError as error:
-            # Path.resolve raises RuntimeError for symlink loops on Python 3.10.
-            if not str(error).startswith("Symlink loop"):
-                raise
-            raise ConfigError("output file error", path, "symbolic link loop") from None
-        if same_path:
-            raise ConfigError("output file error", path, "output refers to the input JSON file")
-        if output.is_symlink():
-            raise ConfigError("output file error", path, "choose an output that is not a symbolic link")
-        try:
-            existing = output.stat()
-        except FileNotFoundError:
-            existing = None
-        if existing is not None:
-            if output.samefile(input_path):
-                raise ConfigError("output file error", path, "output refers to the input JSON file")
-            if not S_ISREG(existing.st_mode):
-                raise ConfigError("output file error", path, "output must be a regular file")
-            with output.open("rb") as current:
-                if current.read(len(data) + 1) == data:
-                    return "Unchanged"
-            if not force:
-                raise ConfigError("output file error", path, "output differs, use --force to replace it")
+@dataclass(frozen=True)
+class Publication:
+    status: str
+    warnings: tuple[str, ...] = ()
 
-        # Close the temporary file before publication for Windows compatibility.
-        with NamedTemporaryFile(dir=output.parent, prefix=".i2c-", suffix=".tmp", delete=False) as pending:
-            temporary = Path(pending.name)
-            pending.write(data)
-        if force:
-            temporary.replace(output)
-        else:
-            # Linking publishes the complete file without clobbering a racing writer.
-            try:
-                output.hardlink_to(temporary)
-            except FileExistsError:
-                raise ConfigError("output file error", path, "output appeared during generation, retry") from None
+
+@dataclass(frozen=True)
+class ExistingOutput:
+    data: bytes
+    mode: int
+
+
+UNSUPPORTED_LINK_ERRNOS = frozenset(
+    number for number in (getattr(errno, name, None) for name in ("ENOTSUP", "EOPNOTSUPP", "ENOSYS"))
+    if number is not None
+)
+# ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED, reported by Windows filesystems without links.
+UNSUPPORTED_LINK_WINERRORS = frozenset((1, 50))
+AMBIGUOUS_LINK_ERRNOS = frozenset((errno.EPERM, errno.EACCES))
+
+
+def os_error_text(error: OSError) -> str:
+    text = error.strerror or type(error).__name__
+    winerror = getattr(error, "winerror", None)
+    if winerror:
+        return f"[WinError {winerror}] {text}"
+    return f"[Errno {error.errno}] {text}" if error.errno else text
+
+
+def hard_link_failure(error: OSError) -> str:
+    if error.errno in UNSUPPORTED_LINK_ERRNOS or getattr(error, "winerror", None) in UNSUPPORTED_LINK_WINERRORS:
+        reason = "the filesystem does not support the hard link used for atomic no-overwrite publication"
+    elif error.errno in AMBIGUOUS_LINK_ERRNOS:
+        reason = ("the hard link used for atomic no-overwrite publication was refused; the filesystem "
+                  "may not support hard links, or linking is not permitted here")
+    else:
+        reason = "the hard link used for atomic no-overwrite publication could not be created"
+    return (f"{reason} ({os_error_text(error)}); the output was not written. --force publishes by "
+            "atomic replacement instead and can replace a file that another process creates at the same path")
+
+
+def read_existing(output: Path, input_identity: os.stat_result | None, limit: int, path: str) -> ExistingOutput | None:
+    """Read an existing regular output without following links or opening special files."""
+    try:
+        status = os.lstat(output)
+    except FileNotFoundError:
+        return None
+    if S_ISLNK(status.st_mode):
+        raise ConfigError("output file error", path, "choose an output that is not a symbolic link")
+    if input_identity is not None and os.path.samestat(status, input_identity):
+        raise ConfigError("output file error", path, "output refers to the input JSON file")
+    if not S_ISREG(status.st_mode):
+        raise ConfigError("output file error", path, "output must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(output, flags)
+    with open(descriptor, "rb") as stream:
+        # Reject a path that was replaced between lstat and open.
+        if not os.path.samestat(os.fstat(stream.fileno()), status):
+            raise ConfigError("output file error", path, "output changed during inspection, retry")
+        return ExistingOutput(stream.read(limit), status.st_mode)
+
+
+def stage_output(directory: Path, data: bytes, mode: int | None, staged: list[Path]) -> Path:
+    """Write data to a new temporary file beside the output and record it for cleanup."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(100):
+        temporary = directory / f".i2c-{secrets.token_hex(8)}.tmp"
+        try:
+            # Mode 0666 lets the operating system apply the umask as for an ordinary new file.
+            descriptor = os.open(temporary, flags, 0o666)
+        except FileExistsError:
+            continue
+        staged.append(temporary)
+        # Close before publication for Windows compatibility.
+        with open(descriptor, "wb") as stream:
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+        return temporary
+    raise FileExistsError(errno.EEXIST, "unable to create a unique temporary file")
+
+
+def publish_output(input_path: Path, output: Path, data: bytes, force: bool, staged: list[Path]) -> str:
+    path = ascii(output.name)
+    try:
+        same_path = output.resolve() == input_path.resolve()
+    except RuntimeError as error:
+        # Path.resolve raises RuntimeError for symlink loops on Python 3.10.
+        if not str(error).startswith("Symlink loop"):
+            raise
+        raise ConfigError("output file error", path, "symbolic link loop") from None
+    if same_path:
+        raise ConfigError("output file error", path, "output refers to the input JSON file")
+    try:
+        input_identity = os.stat(input_path)
+    except OSError:
+        input_identity = None
+
+    existing = read_existing(output, input_identity, len(data) + 1, path)
+    if existing is not None:
+        if existing.data == data:
+            return "Unchanged"
+        if not force:
+            raise ConfigError("output file error", path, "output differs, use --force to replace it")
+    # Forced replacement keeps the read/write permission bits of the replaced POSIX file.
+    mode = S_IMODE(existing.mode) & 0o666 if existing is not None and os.name == "posix" else None
+    temporary = stage_output(output.parent, data, mode, staged)
+    if force:
+        temporary.replace(output)
         return "Generated"
+    try:
+        # Linking publishes the complete file and fails if any file now exists at the output path.
+        output.hardlink_to(temporary)
+    except FileExistsError:
+        competitor = read_existing(output, input_identity, len(data) + 1, path)
+        if competitor is None:
+            raise ConfigError("output file error", path, "output appeared and disappeared during generation, retry")
+        if competitor.data == data:
+            return "Unchanged"
+        raise ConfigError("output file error", path, "a different output appeared during generation and was not replaced")
     except OSError as error:
-        raise ConfigError("output file error", path, error.strerror or "unable to write") from None
+        raise ConfigError("output file error", path, hard_link_failure(error)) from None
+    return "Generated"
+
+
+def remove_staged(staged: list[Path]) -> tuple[str, ...]:
+    warnings = []
+    for temporary in staged:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as error:
+            warnings.append(f"warning: output file cleanup: {ascii(temporary.name)}: "
+                            f"unable to remove temporary file ({os_error_text(error)})")
+    return tuple(warnings)
+
+
+def write_output(input_path: Path, output: Path, content: str, force: bool) -> Publication:
+    """Publish content, keeping the primary result separate from cleanup warnings."""
+    path = ascii(output.name)
+    staged: list[Path] = []
+    status = primary = None
+    try:
+        status = publish_output(input_path, output, content.encode("utf-8"), force, staged)
+    except ConfigError as error:
+        primary = error
+    except OSError as error:
+        primary = ConfigError("output file error", path, error.strerror or "unable to write")
     finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                raise ConfigError("output file error", path, "unable to remove temporary output file") from None
+        warnings = remove_staged(staged)
+    if primary is not None:
+        primary.warnings = warnings
+        raise primary
+    return Publication(status, warnings)
 
 
 def main() -> int:
@@ -571,10 +676,14 @@ def main() -> int:
         elif args.command == "inspect":
             print(inspect_program(program))
         else:
-            status = write_output(args.input, args.output, emit_vhdl(program), args.force)
-            print(f"{status} {program.package_name} at {ascii(args.output.name)}")
+            publication = write_output(args.input, args.output, emit_vhdl(program), args.force)
+            print(f"{publication.status} {program.package_name} at {ascii(args.output.name)}")
+            for warning in publication.warnings:
+                print(warning, file=sys.stderr)
     except ConfigError as error:
         print(error, file=sys.stderr)
+        for warning in error.warnings:
+            print(warning, file=sys.stderr)
         return 1
     return 0
 

@@ -1,9 +1,13 @@
 # Copyright 2026 LogiMentor Srl
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import copy
+import errno
+import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,9 +15,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import gen_i2c_config
 from gen_i2c_config import (
-    ByteOrder, ConfigError, Instruction, Opcode, Width, emit_vhdl, inspect_program,
-    load_program, normalize, parse_json, write_output,
+    ByteOrder, ConfigError, Instruction, Opcode, Publication, Width, emit_vhdl, inspect_program,
+    load_program, main, normalize, parse_json, write_output,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -595,6 +600,219 @@ class CliTests(unittest.TestCase):
             self.assertNotRegex(data, rb"\d{4}-\d{2}-\d{2}")
             self.assertTrue(all(line == line.rstrip() for line in data.splitlines()))
             self.assertEqual(self.cli("inspect", same.name, cwd=other), self.cli("inspect", self.source.name))
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="i2c publication ")
+        self.addCleanup(self.directory.cleanup)
+        self.scratch = Path(self.directory.name)
+        self.source = self.scratch / "input.json"
+        self.source.write_bytes(REFERENCE.read_bytes())
+        self.output = self.scratch / "output.vhd"
+
+    def entries(self):
+        return sorted(path.name for path in self.scratch.iterdir())
+
+    def race(self, competitor):
+        """Create a competing output after staging, immediately before publication."""
+        stage = gen_i2c_config.stage_output
+
+        def stage_then_race(*args):
+            temporary = stage(*args)
+            competitor(self.output)
+            return temporary
+        return patch("gen_i2c_config.stage_output", side_effect=stage_then_race)
+
+    def assert_publication_error(self, detail, force=False):
+        with self.assertRaises(ConfigError) as failure:
+            write_output(self.source, self.output, GOLDEN, force=force)
+        self.assertEqual(failure.exception.category, "output file error")
+        self.assertIn(detail, str(failure.exception))
+        self.assertEqual(failure.exception.warnings, ())
+        return str(failure.exception)
+
+    def fail_temporary_unlink(self):
+        unlink = Path.unlink
+
+        def failing_unlink(path, missing_ok=False):
+            if path.name.startswith(".i2c-"):
+                raise PermissionError(errno.EACCES, "simulated cleanup failure")
+            return unlink(path, missing_ok=missing_ok)
+        return patch.object(Path, "unlink", failing_unlink)
+
+    def remove_leftover(self, warnings):
+        leftovers = [path for path in self.scratch.iterdir() if path.name.startswith(".i2c-")]
+        self.assertEqual(len(leftovers), 1)
+        self.assertEqual(warnings, (
+            f"warning: output file cleanup: {ascii(leftovers[0].name)}: "
+            "unable to remove temporary file ([Errno 13] simulated cleanup failure)",
+        ))
+        leftovers[0].unlink()
+
+    def test_race_different_output_is_not_replaced(self):
+        inodes = []
+
+        def different(path):
+            path.write_bytes(b"competing package")
+            inodes.append(path.stat().st_ino)
+        with self.race(different):
+            self.assert_publication_error("a different output appeared during generation and was not replaced")
+        self.assertEqual(self.output.read_bytes(), b"competing package")
+        self.assertEqual(self.output.stat().st_ino, inodes[0])
+        self.assertEqual(self.entries(), ["input.json", "output.vhd"])
+
+    def test_race_identical_output_is_kept(self):
+        inodes = []
+
+        def identical(path):
+            path.write_bytes(GOLDEN.encode("utf-8"))
+            inodes.append(path.stat().st_ino)
+        with self.race(identical):
+            self.assertEqual(write_output(self.source, self.output, GOLDEN, force=False), Publication("Unchanged"))
+        self.assertEqual(self.output.stat().st_ino, inodes[0])
+        self.assertEqual(self.entries(), ["input.json", "output.vhd"])
+
+    def test_race_invalid_outputs_are_rejected(self):
+        target = self.scratch / "target.vhd"
+        target.write_bytes(GOLDEN.encode("utf-8"))
+        competitors = [
+            ("directory", Path.mkdir, "output must be a regular file"),
+            ("input hard link", lambda path: os.link(self.source, path), "output refers to the input JSON file"),
+        ]
+        try:
+            (self.scratch / "probe link").symlink_to(target.name)
+            (self.scratch / "probe link").unlink()
+            # An identical target must not be accepted through an unexpected link.
+            competitors.append(("symbolic link", lambda path: path.symlink_to(target.name), "not a symbolic link"))
+        except OSError:
+            pass  # Windows without the symbolic-link privilege.
+        if hasattr(os, "mkfifo"):
+            competitors.append(("FIFO", os.mkfifo, "output must be a regular file"))
+        for label, competitor, detail in competitors:
+            with self.subTest(competitor=label):
+                with self.race(competitor):
+                    self.assert_publication_error(detail)
+                self.assertEqual(self.source.read_bytes(), REFERENCE.read_bytes())
+                self.assertEqual(target.read_bytes(), GOLDEN.encode("utf-8"))
+                self.assertEqual(self.entries(), ["input.json", "output.vhd", "target.vhd"])
+                if self.output.is_dir() and not self.output.is_symlink():
+                    self.output.rmdir()
+                else:
+                    self.output.unlink()
+
+    def test_hard_link_failure_diagnostics(self):
+        unsupported = "the filesystem does not support the hard link"
+        for number, detail in (
+            (errno.ENOTSUP, unsupported),
+            (errno.EPERM, "the filesystem may not support hard links, or linking is not permitted here"),
+            (errno.EACCES, "the filesystem may not support hard links, or linking is not permitted here"),
+            (errno.EIO, "the hard link used for atomic no-overwrite publication could not be created"),
+        ):
+            with self.subTest(errno=errno.errorcode[number]):
+                with patch.object(Path, "hardlink_to", side_effect=OSError(number, os.strerror(number))):
+                    message = self.assert_publication_error(detail)
+                self.assertIn(f"([Errno {number}] {os.strerror(number)}); the output was not written.", message)
+                self.assertIn("--force publishes by atomic replacement instead", message)
+                if number != errno.ENOTSUP:
+                    self.assertNotIn(unsupported, message)
+                self.assertEqual(self.entries(), ["input.json"])
+
+    def test_cleanup_failure_after_publication_failure_keeps_primary_error(self):
+        self.output.write_bytes(b"original")
+        failure = PermissionError(errno.EACCES, "simulated publication failure")
+        with self.fail_temporary_unlink(), patch.object(Path, "replace", side_effect=failure):
+            with self.assertRaises(ConfigError) as raised:
+                write_output(self.source, self.output, GOLDEN, force=True)
+        self.assertEqual(str(raised.exception), "output file error: 'output.vhd': simulated publication failure")
+        self.assertEqual(self.output.read_bytes(), b"original")
+        self.remove_leftover(raised.exception.warnings)
+
+    def test_cleanup_failure_after_publication_reports_success(self):
+        with self.fail_temporary_unlink():
+            publication = write_output(self.source, self.output, GOLDEN, force=False)
+        self.assertEqual(publication.status, "Generated")
+        self.assertEqual(self.output.read_bytes(), GOLDEN.encode("utf-8"))
+        self.remove_leftover(publication.warnings)
+
+    def test_cleanup_failure_after_identical_race_reports_unchanged(self):
+        with self.fail_temporary_unlink(), self.race(lambda path: path.write_bytes(GOLDEN.encode("utf-8"))):
+            publication = write_output(self.source, self.output, GOLDEN, force=False)
+        self.assertEqual(publication.status, "Unchanged")
+        self.remove_leftover(publication.warnings)
+
+    def run_main(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["gen_i2c_config.py", *map(str, args)]):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                status = main()
+        return status, stdout.getvalue(), stderr.getvalue().splitlines()
+
+    def test_cli_reports_cleanup_warnings_separately(self):
+        args = ("generate", self.source, "--output", self.output)
+        with self.fail_temporary_unlink():
+            status, stdout, stderr = self.run_main(*args)
+        self.assertEqual((status, stdout), (0, "Generated board_config_pkg at 'output.vhd'\n"))
+        self.assertEqual(len(stderr), 1)
+        self.assertTrue(stderr[0].startswith("warning: output file cleanup: '.i2c-"))
+        self.remove_leftover(tuple(stderr))
+
+        self.output.write_bytes(b"original")
+        failure = PermissionError(errno.EACCES, "simulated publication failure")
+        with self.fail_temporary_unlink(), patch.object(Path, "replace", side_effect=failure):
+            status, stdout, stderr = self.run_main(*args, "--force")
+        self.assertEqual((status, stdout), (1, ""))
+        self.assertEqual(stderr[0], "output file error: 'output.vhd': simulated publication failure")
+        self.remove_leftover(tuple(stderr[1:]))
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX permission bits")
+class PermissionTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="i2c permissions ")
+        self.addCleanup(self.directory.cleanup)
+        self.output = Path(self.directory.name) / "output.vhd"
+
+    def generate(self, umask, *extra):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "generate", str(REFERENCE), "--output", str(self.output), *extra],
+            preexec_fn=lambda: os.umask(umask), capture_output=True, encoding="utf-8", timeout=15, check=False,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout.split()[0]
+
+    def mode(self):
+        return stat.S_IMODE(self.output.lstat().st_mode)
+
+    def test_new_output_uses_umask(self):
+        for umask, mode in ((0o022, 0o644), (0o002, 0o664), (0o077, 0o600)):
+            with self.subTest(umask=oct(umask)):
+                self.assertEqual(self.generate(umask), "Generated")
+                self.assertEqual(self.mode(), mode)
+                self.output.unlink()
+
+    def test_forced_replacement_preserves_read_write_bits(self):
+        for before, after in ((0o644, 0o644), (0o664, 0o664), (0o640, 0o640), (0o755, 0o644)):
+            with self.subTest(mode=oct(before)):
+                self.output.write_bytes(b"different")
+                self.output.chmod(before)
+                # The restrictive umask shows that the mode comes from the replaced file.
+                self.assertEqual(self.generate(0o077, "--force"), "Generated")
+                self.assertEqual(self.output.read_bytes(), GOLDEN.encode("utf-8"))
+                self.assertEqual(self.mode(), after)
+                self.output.unlink()
+
+    def test_identical_output_is_untouched(self):
+        self.output.write_bytes(GOLDEN.encode("utf-8"))
+        self.output.chmod(0o640)
+        os.utime(self.output, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+        before = self.output.lstat()
+        for extra in ((), ("--force",)):
+            with self.subTest(arguments=extra):
+                self.assertEqual(self.generate(0o022, *extra), "Unchanged")
+                after = self.output.lstat()
+                self.assertEqual((after.st_ino, after.st_mode, after.st_mtime_ns),
+                                 (before.st_ino, before.st_mode, before.st_mtime_ns))
 
 
 if __name__ == "__main__":
