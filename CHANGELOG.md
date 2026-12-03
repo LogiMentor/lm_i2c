@@ -14,6 +14,13 @@ unreleased changes under the heading below.
   polling, periodic monitoring, and backpressured results.
 - Concrete sequencer/controller example and command, resolved-bus, reset,
   timer, invalid-program, and synthesis checks in both regression runners.
+- Deterministic JSON-to-VHDL configuration generator with schema version 1,
+  symbolic device profiles, and local validation, inspection, and generation
+  commands. Writes can expand into automatic readback verification with a
+  full-width or explicit mask.
+- Generated-program VHDL-93 analysis and synthesis, resolved-bus simulation
+  of success and terminal failures, and Python verification on Ubuntu and
+  native Windows.
 
 ## 0.1.0 - 2026-08-09
 

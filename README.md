@@ -43,6 +43,8 @@ repository.
 - active-high drive-low outputs for portable open-drain integration
 - autonomous multi-device configuration, masked verification, and periodic
   monitoring from a static VHDL program
+- deterministic JSON-to-VHDL configuration generator using Python's standard
+  library
 - resolved-bus passive timing monitor and Bash/PowerShell regressions
 
 The core has no clock-stretch timeout and does not implement automatic retry or
@@ -58,6 +60,7 @@ stuck-bus recovery.
 - [Transfer examples](#transfer-examples)
 - [Target application examples](#target-application-examples)
 - [Autonomous I2C sequencer](#autonomous-i2c-sequencer)
+- [JSON configuration generator](#json-configuration-generator)
 - [Timing and achieved frequency](#timing-and-achieved-frequency)
 - [Limitations](#limitations)
 - [Verification](#verification)
@@ -96,6 +99,8 @@ stuck-bus recovery.
 | `src/lm_i2c_seq_pkg.vhd` | Sequencer instruction and diagnostic types |
 | `src/lm_i2c_sequencer.vhd` | Synthesizable program execution engine |
 | `examples/sequencer/` | Static configuration program and sequencer/controller top level |
+| `examples/config/board_config.json` | Fictional two-device JSON configuration with periodic monitoring |
+| `tools/gen_i2c_config.py`, `tools/test_gen_i2c_config.py` | JSON generator and software-only tests |
 | `sim/tb_lm_i2c_master.vhd` | Resolved-bus functional and timing regression |
 | `sim/tb_lm_i2c_master_reset.vhd` | Reset-abort phase regression |
 | `sim/tb_lm_i2c_master_invalid.vhd` | Expected-failure generic checks |
@@ -105,6 +110,7 @@ stuck-bus recovery.
 | `sim/tb_lm_i2c_sequencer.vhd` | Sequencer command, timing, fault, and reset regression |
 | `sim/tb_lm_i2c_seq_bus.vhd`, `sim/i2c_seq_register_model.vhd` | Two-device resolved-bus integration and simulation-only register model |
 | `sim/tb_lm_i2c_seq_invalid.vhd`, `sim/tb_lm_i2c_seq_timer.vhd` | Static program validation and timer quantization |
+| `sim/run_config_regression.py`, `sim/tb_lm_i2c_generated.vhd` | Generated-program simulation and synthesis regression |
 | `sim/run_ghdl.sh` | Bash regression entry point |
 | `sim/run_ghdl.ps1` | Native PowerShell regression entry point |
 | `tools/check_repo_hygiene.sh` | Bash repository policy checker |
@@ -574,7 +580,7 @@ for its own use.
 `t_i2c_program` is an unconstrained array of `t_i2c_instruction` records.
 Supply 2 to 256 instructions with ascending indices starting at zero.
 The record or the named-argument `f_instruction` constructor expresses the
-same format intended for a future deterministic JSON-to-VHDL generator.
+same format used by the [JSON configuration generator](#json-configuration-generator).
 
 | Field | Type or range | Default in `f_instruction` |
 | --- | --- | --- |
@@ -616,8 +622,8 @@ against the device protocol before relying on them.
 Width-8 addresses, written or expected values, and masks must have zero
 upper bytes. Compare masks must be nonzero. Poll intervals, timeouts, and
 loop intervals must be positive. Execution ignores unused operands.
-A stricter external generator should reject unexpected fields for the
-selected opcode. Program assertions check the used operands and structure
+The JSON generator rejects unexpected fields for the selected operation.
+Program assertions check the used operands and structure
 at elaboration. A program has at most one loop, with no instructions after
 its final `LOOP_END` or `END_PROGRAM`.
 
@@ -734,6 +740,188 @@ package example_program_pkg is
 end package example_program_pkg;
 ```
 
+## JSON configuration generator
+
+Describe board initialization and monitoring in JSON for review before
+synthesis. The generator parses and validates the input, resolves symbolic
+device profiles and expands each operation into an ordered program. The
+inspection listing and the VHDL emitter use the same validated instructions.
+The FPGA runs the existing sequencer with a static VHDL constant. Python runs
+only at build time, and the FPGA design has no Python or AI runtime.
+
+### From JSON to a sequencer program
+
+Use Python 3.10 or later with the repository source. There are no third-party
+packages or installation steps. Run these commands from the repository root,
+or invoke the script by absolute path from another working directory.
+
+1. Create a JSON file using the schema below. The checked-in
+   [two-device example](examples/config/board_config.json) provides a starting
+   point with fictional device behavior and values.
+2. Validate it, then inspect the resolved device addresses, widths, byte
+   orders, timing and register operands. Review them against the device
+   datasheets before generating VHDL.
+3. Generate the package and add it to your project. Analyze
+   `src/lm_i2c_seq_pkg.vhd` before the generated package and
+   `src/lm_i2c_sequencer.vhd`. Analyze `src/lm_i2c_master.vhd` and all of those
+   units before analyzing the top level that uses `C_PROGRAM`.
+4. Import the generated package in your top level and pass `C_PROGRAM` as
+   `g_program`. Use the complete command and response wiring in the
+   [handwritten example top](examples/sequencer/example_sequencer.vhd).
+   Connect the controller to the resolved open-drain pads.
+5. Consume `cfg_done_o`, `done_o`, `error_o` and the error diagnostics in your
+   application. For READ results, consume the ID, device, register and data
+   tuple with the `result_valid_o`/`result_ready_i` handshake.
+
+```bash
+python tools/gen_i2c_config.py validate examples/config/board_config.json
+python tools/gen_i2c_config.py inspect examples/config/board_config.json
+python tools/gen_i2c_config.py generate examples/config/board_config.json --output board_config_pkg.vhd
+```
+
+```vhdl
+-- In the top level's context clause
+use work.board_config_pkg.all;
+
+-- In the top level's architecture, before the port map
+inst_sequencer : entity work.lm_i2c_sequencer
+  generic map (
+    g_clk_freq_hz => 50_000_000,
+    g_program     => C_PROGRAM
+  )
+```
+
+The handwritten workflow still works directly with
+`examples/sequencer/example_program_pkg.vhd` and requires no Python. If you
+use an external assistant to draft JSON, describe the intended behavior and
+provide the relevant datasheet and register constraints. Review the proposed
+device-specific settings, run validation and inspection, then generate the
+package locally. The generator accepts JSON and runs offline.
+
+### Schema version 1
+
+Input is UTF-8 without a BOM, with one JSON object. The parser rejects
+duplicate keys at every level, trailing content, malformed JSON, `NaN` and
+`Infinity` (including negative infinity). Input is limited to 1 MiB and
+decimal integer tokens to 1,024 digits. The parser rejects excessive nesting.
+Every object rejects unknown fields, and none of the fields accepts `null`.
+
+| Top-level field | Required | Meaning |
+| --- | --- | --- |
+| `schema_version` | Yes | JSON integer `1`. |
+| `name` | Yes | Lowercase VHDL-93 basic identifier. Use ASCII letters, digits and single internal underscores, beginning with a letter. Reserved words and collisions with the core or handwritten example design units are rejected. The generated package is `<name>_pkg`. |
+| `devices` | Yes | Object of device profiles keyed by nonempty, case-sensitive strings. It may be empty when the program has no register operations. |
+| `configuration` | Yes | Ordered array of operations. It may be empty. |
+| `startup_delay_ms` | No | Integer 0–65,535. Omitted or zero means no startup instruction. |
+| `monitoring` | No | Object with exactly `interval_ms` (integer 1–65,535) and `operations` (a nonempty array of register operations). |
+
+| Device profile field | Required | Meaning |
+| --- | --- | --- |
+| `address` | Yes | Ordinary unshifted 7-bit I2C address, `0x08` through `0x77`. |
+| `register_address_bits` | Yes | JSON integer `8` or `16`. |
+| `register_data_bits` | Yes | JSON integer `8` or `16`. |
+| `address_byte_order` | For 16-bit addresses | `msb_first` or `lsb_first`. |
+| `data_byte_order` | For 16-bit data | `msb_first` or `lsb_first`. |
+
+Byte order has no wire effect on an 8-bit field. Both valid tokens on such
+a field normalize to `msb_first`, as does omission. Multiple symbolic
+profiles may share an address, for example when one device uses different
+register formats. An in-range number can also be the result of an accidental
+shift, so verify addresses against the datasheet. The generator uses the
+supplied number directly.
+
+Device and register addresses, values, expected values and masks accept
+nonnegative JSON integers or strings with a `0x` or `0X` prefix followed by
+ASCII hexadecimal digits. Whitespace, separators, other bases, unprefixed
+numeric strings, booleans and floating-point values are rejected as numeric
+operands. Timing fields, schema version, widths and IDs require JSON integers.
+Register addresses fit the configured address width, and data operands fit
+the configured data width. Widths come from the profile.
+
+| `op` | Required fields in addition to `op` | Optional fields | Expansion |
+| --- | --- | --- | --- |
+| `write` | `device`, `register`, `value` | `verify` | WRITE. Omit `verify` or set it to `false` for one instruction. `true` adds a VERIFY expecting the written value under a full-width mask. `{"mask": "0xF0"}` adds a VERIFY using that mask. |
+| `read` | `device`, `register`, `id` | | READ publishes the result tuple. IDs are opaque integers from 0 to 255 and may repeat. |
+| `verify` | `device`, `register`, `expected`, `mask` | | VERIFY reads once and compares the masked value. |
+| `delay` | `delay_ms` | | DELAY takes an integer from 0 to 65,535. An explicit zero remains in the program. Configuration only. |
+| `wait_until` | `device`, `register`, `expected`, `mask`, `poll_interval_ms`, `timeout_ms` | | WAIT_UNTIL polls for a masked match. Each duration is an integer from 1 to 65,535. A timeout shorter than the interval is allowed. |
+
+Masks must be nonzero. Use readback verification only on registers that the
+datasheet permits reading and comparing. Registers may be write-only,
+self-clearing, volatile, or have read side effects. The generator checks
+structure and representability. Electrical compatibility and register
+semantics require review against the device datasheet.
+
+A positive startup delay precedes configuration. Configuration operations
+retain their array order, including repeated writes. The generator appends
+one CONFIG_DONE, then END_PROGRAM for finite execution, or LOOP_BEGIN,
+monitoring operations and LOOP_END for periodic execution. The first
+monitoring pass begins immediately. Later passes use start-to-start timing
+without queueing missed iterations. Backpressure can delay execution, and
+errors stop the sequencer. The WAIT_UNTIL timeout is a polling deadline.
+Indefinite clock stretching can defer terminal timeout reporting. See
+[sequencer timing](#timing-completion-and-reset) for the runtime contract.
+The program limit is 256 expanded instructions, including automatic
+verification and all inserted markers.
+
+### Example JSON and inspection
+
+This fictional register is writable and readable. The finite program writes
+it once, verifies its high nibble, then signals completion.
+
+```json
+{
+  "schema_version": 1,
+  "name": "simple_config",
+  "devices": {
+    "device_a": {
+      "address": "0x48",
+      "register_address_bits": 8,
+      "register_data_bits": 8
+    }
+  },
+  "configuration": [
+    {"op": "write", "device": "device_a", "register": 5, "value": "0x35", "verify": {"mask": "0xF0"}}
+  ]
+}
+```
+
+```text
+PC   0  WRITE  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  value=0x0035
+PC   1  VERIFY  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  expected=0x0035  mask=0x00F0
+PC   2  CONFIG_DONE
+PC   3  END_PROGRAM
+```
+
+The checked-in board example expands to 12 instructions. Its startup delay,
+two writes and automatic verifies, lock poll, two loop markers, three reads
+and configuration marker appear at their actual program counters.
+
+### Output and diagnostics
+
+Generation writes UTF-8 without a BOM, using LF and a final newline. The same
+generator version produces byte-identical VHDL for equivalent inputs
+regardless of JSON whitespace, object-key order, decimal or hexadecimal
+spelling, working directory, output location or operating system. Array
+order controls execution. Generated headers contain no timestamps or paths.
+
+`generate` requires `--output` and an existing parent directory. Identical
+output is reported as unchanged. A different existing regular file requires
+`--force`. The output cannot be the input file or an alias of it, a symbolic
+link, or a directory. Output is staged in the destination directory and
+published only after validation. Creating a new output without `--force`
+uses a filesystem hard link to publish it atomically without overwriting a
+file created concurrently. Use a destination filesystem that supports hard
+links, or use `--force` when replacement is intentional.
+
+Exit status is 0 for success, 1 for input, validation or output failure, and
+2 for command-line usage errors. Diagnostics go to stderr with categories
+for input access, JSON parsing, schema structure, invalid operand values or
+program structure, and output access. A diagnostic such as
+`semantic error: configuration[0].value: 0x1234 exceeds 8-bit data width`
+points to the relevant field. The inspection PC matches the sequencer's
+`error_pc_o` for runtime failures.
+
 ## Timing and achieved frequency
 
 All published minimum times are converted to system-clock cycles with ceiling
@@ -847,6 +1035,24 @@ target configuration, and fresh transfers after reset. A passive monitor
 checks target SDA stability while SCL is HIGH, the literal 300 ns hold policy,
 the fixed 1.25 us stretch-release setup policy, selected-only LOW extension,
 and open-drain release.
+
+Run the generator software tests without GHDL, or run the separate generator
+regression with GHDL on PATH. The same commands work at a Bash or PowerShell
+prompt. CI runs both generator checks on Ubuntu and native Windows with
+Python 3.10 and 3.14.
+
+```text
+python -B -m unittest discover -s tools -p "test_gen_i2c_config.py"
+python -B sim/run_config_regression.py
+```
+
+The generator regression generates packages in a temporary directory, analyzes
+them as VHDL-93, and synthesizes a concrete sequencer/controller top. It checks
+the resolved wire bytes, register readback, delayed lock, periodic results,
+result backpressure, terminal VERIFY failure and polling timeout with real
+targets. Each simulation requires exactly one literal success marker and a
+zero simulator exit code. The regression removes its temporary work on
+success and failure.
 
 Repository policy checks are also available in both shells:
 
