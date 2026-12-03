@@ -110,7 +110,7 @@ stuck-bus recovery.
 | `sim/tb_lm_i2c_sequencer.vhd` | Sequencer command, timing, fault, and reset regression |
 | `sim/tb_lm_i2c_seq_bus.vhd`, `sim/i2c_seq_register_model.vhd` | Two-device resolved-bus integration and simulation-only register model |
 | `sim/tb_lm_i2c_seq_invalid.vhd`, `sim/tb_lm_i2c_seq_timer.vhd` | Static program validation and timer quantization |
-| `sim/run_config_regression.py`, `sim/tb_lm_i2c_generated.vhd` | Generated-program simulation and synthesis regression |
+| `sim/run_config_regression.py`, `sim/tb_lm_i2c_generated.vhd`, `sim/generated_*.json` | Generated-program simulation and synthesis regression and its JSON fixtures |
 | `sim/run_ghdl.sh` | Bash regression entry point |
 | `sim/run_ghdl.ps1` | Native PowerShell regression entry point |
 | `tools/check_repo_hygiene.sh` | Bash repository policy checker |
@@ -759,8 +759,9 @@ or invoke the script by absolute path from another working directory.
    [two-device example](examples/config/board_config.json) provides a starting
    point with fictional device behavior and values.
 2. Validate it, then inspect the resolved device addresses, widths, byte
-   orders, timing and register operands. Review them against the device
-   datasheets before generating VHDL.
+   orders, timing, register operands and the JSON source of each
+   instruction. Review them against the device datasheets before generating
+   VHDL.
 3. Generate the package and add it to your project. Analyze
    `src/lm_i2c_seq_pkg.vhd` before the generated package and
    `src/lm_i2c_sequencer.vhd`. Analyze `src/lm_i2c_master.vhd` and all of those
@@ -809,7 +810,8 @@ Every object rejects unknown fields, and none of the fields accepts `null`.
 | Top-level field | Required | Meaning |
 | --- | --- | --- |
 | `schema_version` | Yes | JSON integer `1`. |
-| `name` | Yes | Lowercase VHDL-93 basic identifier. Use ASCII letters, digits and single internal underscores, beginning with a letter. Reserved words and collisions with the core or handwritten example design units are rejected. The generated package is `<name>_pkg`. |
+| `protocol` | Yes | Exactly the string `"i2c"`. Other values, spellings and types are rejected. |
+| `name` | Yes | Lowercase base name of the generated package `<name>_pkg`. Use ASCII letters, digits and single internal underscores, beginning with a letter. The emitted `<name>_pkg` identifier must not be a VHDL reserved word or collide with a design unit in this repository, so `lm_i2c_seq` and `example_program` are rejected. Reserved words such as `register` are accepted as base names because `register_pkg` is a legal identifier. |
 | `devices` | Yes | Object of device profiles keyed by nonempty, case-sensitive strings. It may be empty when the program has no register operations. |
 | `configuration` | Yes | Ordered array of operations. It may be empty. |
 | `startup_delay_ms` | No | Integer 0–65,535. Omitted or zero means no startup instruction. |
@@ -820,11 +822,13 @@ Every object rejects unknown fields, and none of the fields accepts `null`.
 | `address` | Yes | Ordinary unshifted 7-bit I2C address, `0x08` through `0x77`. |
 | `register_address_bits` | Yes | JSON integer `8` or `16`. |
 | `register_data_bits` | Yes | JSON integer `8` or `16`. |
-| `address_byte_order` | For 16-bit addresses | `msb_first` or `lsb_first`. |
-| `data_byte_order` | For 16-bit data | `msb_first` or `lsb_first`. |
+| `register_address_byte_order` | For 16-bit register addresses | `msb_first` or `lsb_first`. |
+| `register_data_byte_order` | For 16-bit register data | `msb_first` or `lsb_first`. |
 
 Byte order has no wire effect on an 8-bit field. Both valid tokens on such
-a field normalize to `msb_first`, as does omission. Multiple symbolic
+a field normalize to `msb_first`, as does omission. The pre-release names
+`address_byte_order` and `data_byte_order` are rejected with a diagnostic
+naming the replacement field. Multiple symbolic
 profiles may share an address, for example when one device uses different
 register formats. An in-range number can also be the result of an accidental
 shift, so verify addresses against the datasheet. The generator uses the
@@ -864,6 +868,12 @@ Indefinite clock stretching can defer terminal timeout reporting. See
 The program limit is 256 expanded instructions, including automatic
 verification and all inserted markers.
 
+The application-level names (`schema_version`, `protocol`, `name`,
+`devices`, `startup_delay_ms`, `configuration`, `monitoring` and the
+operation names) are chosen so that a separate SPI generator can use the
+same conventions with `"protocol": "spi"`. This repository implements only
+I2C and has no dependency on any SPI tool.
+
 ### Example JSON and inspection
 
 This fictional register is writable and readable. The finite program writes
@@ -872,6 +882,7 @@ it once, verifies its high nibble, then signals completion.
 ```json
 {
   "schema_version": 1,
+  "protocol": "i2c",
   "name": "simple_config",
   "devices": {
     "device_a": {
@@ -887,11 +898,31 @@ it once, verifies its high nibble, then signals completion.
 ```
 
 ```text
-PC   0  WRITE  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  value=0x0035
-PC   1  VERIFY  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  expected=0x0035  mask=0x00F0
-PC   2  CONFIG_DONE
-PC   3  END_PROGRAM
+ PC  SOURCE                   INSTRUCTION
+  0  configuration[0]         WRITE  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  value=0x0035
+  1  configuration[0].verify  VERIFY  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  expected=0x0035  mask=0x00F0
+  2  (end of configuration)   CONFIG_DONE
+  3  (end of program)         END_PROGRAM
 ```
+
+`PC` is the program counter reported by the sequencer's `error_pc_o`, so a
+runtime error maps to its JSON operation through the `SOURCE` column without
+counting expanded instructions. Source labels are stable:
+
+| Instruction | Source |
+| --- | --- |
+| Startup DELAY | `startup_delay_ms` |
+| Configuration operation | `configuration[N]` |
+| Automatic VERIFY of a configuration write | `configuration[N].verify` |
+| Monitoring operation | `monitoring.operations[N]` |
+| Automatic VERIFY of a monitoring write | `monitoring.operations[N].verify` |
+| CONFIG_DONE | `(end of configuration)` |
+| END_PROGRAM | `(end of program)` |
+| LOOP_BEGIN | `monitoring` |
+| LOOP_END | `monitoring.interval_ms` |
+
+Source labels and symbolic device names are inspection metadata only. They do
+not appear in the generated VHDL.
 
 The checked-in board example expands to 12 instructions. Its startup delay,
 two writes and automatic verifies, lock poll, two loop markers, three reads
@@ -905,14 +936,47 @@ regardless of JSON whitespace, object-key order, decimal or hexadecimal
 spelling, working directory, output location or operating system. Array
 order controls execution. Generated headers contain no timestamps or paths.
 
-`generate` requires `--output` and an existing parent directory. Identical
-output is reported as unchanged. A different existing regular file requires
-`--force`. The output cannot be the input file or an alias of it, a symbolic
-link, or a directory. Output is staged in the destination directory and
-published only after validation. Creating a new output without `--force`
-uses a filesystem hard link to publish it atomically without overwriting a
-file created concurrently. Use a destination filesystem that supports hard
-links, or use `--force` when replacement is intentional.
+`generate` requires `--output` and an existing parent directory. The output
+cannot be the input file or an alias of it, a symbolic link, a directory or
+another special file. Existing outputs are inspected without following
+symbolic links or opening special files.
+
+- An existing output with identical bytes is reported as `Unchanged` and is
+  not rewritten, so its inode, permissions and modification time remain.
+- A different existing regular file requires `--force`.
+- Output is staged in a temporary file in the destination directory and
+  published only after validation.
+- Without `--force`, a new output is published with a filesystem hard link.
+  Publication is atomic and fails rather than replace a file that another
+  process creates at the same path during generation. If that file has
+  identical bytes, generation reports `Unchanged` and keeps it. A different
+  file is kept and generation fails.
+- With `--force`, the staged file atomically replaces the output.
+
+On POSIX systems a new output receives ordinary creation permissions, mode
+`0666` masked by the process umask: `0644` for umask `0022`, `0664` for
+`0002` and `0600` for `0077`. Replacement with `--force` keeps the read and
+write permission bits of the replaced file and never adds execute or special
+bits. Ownership, ACLs and extended attributes are not preserved: the
+replacement is a new file owned by the user running the generator. On
+Windows the operating-system defaults apply and ACLs are not changed.
+
+No-force publication requires hard-link support on the destination
+filesystem. If the link cannot be created, generation fails, writes nothing
+and reports the operating-system error. The diagnostic says when the error
+identifies an unsupported operation. A permission error is reported as
+ambiguous, because it can mean either missing hard-link support or a policy
+that forbids linking. The generator never falls back to replacement. Use
+`--force` only when replacing a file at that path is acceptable, because
+another process can still create the path before the next run. Hard-link
+publication is verified on Linux and Windows NTFS in CI. FAT, exFAT, network
+filesystems and macOS have not been tested.
+
+Temporary staging files are removed after success and failure. If removal
+fails, the generator keeps the primary result and prints a separate
+`warning: output file cleanup:` line naming the leftover file. A published or
+unchanged output still exits with status 0, and a failed generation still
+reports its original error with status 1.
 
 Exit status is 0 for success, 1 for input, validation or output failure, and
 2 for command-line usage errors. Diagnostics go to stderr with categories
@@ -920,7 +984,8 @@ for input access, JSON parsing, schema structure, invalid operand values or
 program structure, and output access. A diagnostic such as
 `semantic error: configuration[0].value: 0x1234 exceeds 8-bit data width`
 points to the relevant field. The inspection PC matches the sequencer's
-`error_pc_o` for runtime failures.
+`error_pc_o` for runtime failures, and its source label identifies the JSON
+operation.
 
 ## Timing and achieved frequency
 
@@ -1046,13 +1111,21 @@ python -B -m unittest discover -s tools -p "test_gen_i2c_config.py"
 python -B sim/run_config_regression.py
 ```
 
+The software tests cover strict parsing, schema and operand rejection,
+expansion and source mapping, literal golden VHDL and inspection output,
+deterministic bytes, CLI streams and exit codes, input-alias and symbolic-link
+refusal, and deterministic race injection for no-force publication. They also
+cover hard-link failure diagnostics, cleanup warnings and, on POSIX, output
+permissions under umasks `0022`, `0002` and `0077`.
+
 The generator regression generates packages in a temporary directory, analyzes
 them as VHDL-93, and synthesizes a concrete sequencer/controller top. It checks
 the resolved wire bytes, register readback, delayed lock, periodic results,
-result backpressure, terminal VERIFY failure and polling timeout with real
-targets. Each simulation requires exactly one literal success marker and a
-zero simulator exit code. The regression removes its temporary work on
-success and failure.
+result backpressure, terminal VERIFY failure, polling timeout and a 16-bit
+MSB-first register write with automatic verification, using real targets.
+Each simulation requires exactly one literal success marker and a zero
+simulator exit code. The regression removes its temporary work on success and
+failure.
 
 Repository policy checks are also available in both shells:
 
