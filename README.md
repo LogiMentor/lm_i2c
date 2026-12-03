@@ -2,17 +2,21 @@
 
 [![ci](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml/badge.svg)](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml)
 
-Dependency-free I2C controller, target, and autonomous register sequencer
-written in portable VHDL.
+lm_i2c v0.2.0 supports direct integration of reusable I2C protocol cores and
+autonomous configuration and monitoring of external I2C devices. The
+sequencer runs a static VHDL program that you can write by hand or generate
+from JSON.
 
-v0.1.0 is the first public release of the controller and target cores. This is
-open-source RTL with extensive automated verification, not a certified I2C
-implementation.
+| Building block | Role |
+| --- | --- |
+| Controller (master), `lm_i2c_master` | Synthesizable VHDL-93 core that executes byte commands and drives the I2C bus. |
+| Target (slave), `lm_i2c_target` | Synthesizable VHDL-93 core that responds to a 7-bit address and exchanges bytes with your application. |
+| `lm_i2c_sequencer` | Synthesizable VHDL-93 core that runs a typed register program through `lm_i2c_master`. |
+| `tools/gen_i2c_config.py` | Optional build-time Python tool that converts a JSON description into a deterministic static VHDL package. |
 
-NXP UM10204 revision 7.0 uses the terms controller and target. This repository
-uses that terminology in new interfaces and documentation. The existing public
-controller entity remains named `lm_i2c_master` for interface compatibility;
-the target entity is `lm_i2c_target`.
+The controller, target, and handwritten sequencer programs require only VHDL.
+This README uses the controller and target terminology from NXP UM10204.
+The project is licensed under the [Apache License 2.0](LICENSE).
 
 ## Scope and reference
 
@@ -53,14 +57,21 @@ stuck-bus recovery.
 ## Contents
 
 - [Quick start](#quick-start)
+  - [Generator quick start](#generator-quick-start)
 - [Repository layout](#repository-layout)
-- [Generics](#generics)
+- [Controller and target generics](#controller-and-target-generics)
 - [Controller public interface](#controller-public-interface)
 - [Target public interface](#target-public-interface)
+- [Ownership and bus-free behavior](#ownership-and-bus-free-behavior)
+- [Clock stretching and arbitration](#clock-stretching-and-arbitration)
 - [Transfer examples](#transfer-examples)
 - [Target application examples](#target-application-examples)
 - [Autonomous I2C sequencer](#autonomous-i2c-sequencer)
+  - [Static program format](#static-program-format)
+  - [Complete example program](#complete-example-program)
 - [JSON configuration generator](#json-configuration-generator)
+  - [Schema version 1](#schema-version-1)
+  - [Board example and diagnostics](#board-example-and-diagnostics)
 - [Timing and achieved frequency](#timing-and-achieved-frequency)
 - [Limitations](#limitations)
 - [Verification](#verification)
@@ -68,12 +79,15 @@ stuck-bus recovery.
 
 ## Quick start
 
+### Direct core integration
+
 1. Add the cores you need directly to your VHDL project:
    `src/lm_i2c_master.vhd` and/or `src/lm_i2c_target.vhd`. Both are VHDL-93,
    use only IEEE libraries, and require no generated IP wrapper, package
    manager, vendor primitive, external RTL, or support package.
 2. Set the required `g_clk_freq_hz` generic and, if needed, override
-   `g_i2c_freq_hz` from its 100 kHz default. See [Generics](#generics) for the
+   `g_i2c_freq_hz` from its 100 kHz default. See
+   [Controller and target generics](#controller-and-target-generics) for the
    supported combinations and target clock requirements.
 3. Connect SCL and SDA as open-drain signals. For `scl_low_o` and `sda_low_o`,
    `'1'` pulls the line LOW and `'0'` releases it. Feed each resolved physical
@@ -88,7 +102,118 @@ stuck-bus recovery.
    [target interface](#target-public-interface) and
    [target application examples](#target-application-examples).
 6. For autonomous configuration and monitoring, add the sequencer package,
-   entity, and your program. See [Autonomous I2C sequencer](#autonomous-i2c-sequencer).
+   entity, and your program. To write the program in VHDL, start with the
+   [complete example program](#complete-example-program).
+
+### Generator quick start
+
+1. Get the repository.
+
+   ```bash
+   git clone https://github.com/LogiMentor/lm_i2c.git
+   cd lm_i2c
+   ```
+
+2. Use [the checked-in minimal example](examples/config/simple_config.json)
+   or save the following as `examples/config/simple_config.json` in UTF-8
+   without a BOM.
+   It waits 100 ms, writes one register, and verifies all 16 data bits. The
+   device and register are fictional. For real devices, use datasheet-specific
+   register definitions and verification rules.
+
+   ```json
+   {
+     "schema_version": 1,
+     "protocol": "i2c",
+     "name": "simple_config",
+     "devices": {
+       "device": {
+         "address": "0x48",
+         "register_address_bits": 8,
+         "register_data_bits": 16,
+         "register_data_byte_order": "msb_first"
+       }
+     },
+     "startup_delay_ms": 100,
+     "configuration": [
+       {
+         "op": "write",
+         "device": "device",
+         "register": 5,
+         "value": "0x1234",
+         "verify": true
+       }
+     ]
+   }
+   ```
+
+3. Use Python 3.10 or later. The generator uses the standard library and runs
+   without package installation or a virtual environment. From the repository
+   root, validate, inspect, and generate the VHDL package.
+
+   ```bash
+   python3 tools/gen_i2c_config.py validate examples/config/simple_config.json
+   python3 tools/gen_i2c_config.py inspect examples/config/simple_config.json
+   python3 tools/gen_i2c_config.py generate examples/config/simple_config.json --output simple_config_pkg.vhd
+   ```
+
+   On Windows, use `py -3` in place of `python3` when the Python launcher is
+   installed, or `python` if it points to Python 3.10 or later. For example:
+
+   ```powershell
+   py -3 tools/gen_i2c_config.py validate examples/config/simple_config.json
+   ```
+
+   The inspection lists these five instructions, with the resolved operands
+   and JSON source alongside each PC.
+
+   ```text
+   0 DELAY
+   1 WRITE
+   2 VERIFY
+   3 CONFIG_DONE
+   4 END_PROGRAM
+   ```
+
+4. Compile the sources into the same VHDL library (`work` here). Analyze the
+   instruction package before the sequencer and generated package, and analyze
+   all four files before compiling your top level. With GHDL on PATH, run:
+
+   ```bash
+   ghdl -a --std=93 src/lm_i2c_seq_pkg.vhd src/lm_i2c_sequencer.vhd src/lm_i2c_master.vhd simple_config_pkg.vhd
+   ```
+
+5. Use the [handwritten example top](examples/sequencer/example_sequencer.vhd)
+   for the full port maps. To try the generated program with that wiring,
+   copy it to `simple_config_top.vhd`, rename `example_sequencer` to
+   `simple_config_top` throughout the copy, and replace the program-package use
+   clause and program generic association as shown below. Keep the port maps.
+
+   ```vhdl
+   -- In the top level's context clause
+   use work.simple_config_pkg.all;
+
+   -- In the top level's architecture, before the existing port map
+   inst_sequencer : entity work.lm_i2c_sequencer
+     generic map (
+       g_clk_freq_hz => g_clk_freq_hz,
+       g_program     => C_PROGRAM
+     )
+   ```
+
+   ```bash
+   ghdl -a --std=93 simple_config_top.vhd
+   ghdl --synth --std=93 simple_config_top > simple_config_top_netlist.vhd
+   ```
+
+6. Connect the sequencer's command and response ports to one dedicated
+   `lm_i2c_master` as in the example. Set both `g_clk_freq_hz` generics to
+   the actual FPGA system clock and share `clk_i` and `rst_n_i`. At the board
+   top level, connect the controller to the resolved open-drain pads with
+   external pull-ups. Follow the [bus-free policy](#ownership-and-bus-free-behavior)
+   when setting `bus_assume_free_i`. The sequencer starts on reset release.
+   Use `cfg_done_o` and `done_o` to observe completion, and `error_o` and
+   `error_pc_o` to diagnose failure.
 
 ## Repository layout
 
@@ -99,6 +224,7 @@ stuck-bus recovery.
 | `src/lm_i2c_seq_pkg.vhd` | Sequencer instruction and diagnostic types |
 | `src/lm_i2c_sequencer.vhd` | Synthesizable program execution engine |
 | `examples/sequencer/` | Static configuration program and sequencer/controller top level |
+| `examples/config/simple_config.json` | Fictional one-register JSON quick start with readback verification |
 | `examples/config/board_config.json` | Fictional two-device JSON configuration with periodic monitoring |
 | `tools/gen_i2c_config.py`, `tools/test_gen_i2c_config.py` | JSON generator and software-only tests |
 | `sim/tb_lm_i2c_master.vhd` | Resolved-bus functional and timing regression |
@@ -116,7 +242,7 @@ stuck-bus recovery.
 | `tools/check_repo_hygiene.sh` | Bash repository policy checker |
 | `tools/check_repo_hygiene.ps1` | PowerShell repository policy checker |
 
-## Generics
+## Controller and target generics
 
 ```vhdl
 g_clk_freq_hz : positive;
@@ -746,58 +872,45 @@ Describe board initialization and monitoring in JSON for review before
 synthesis. The generator parses and validates the input, resolves symbolic
 device profiles and expands each operation into an ordered program. The
 inspection listing and the VHDL emitter use the same validated instructions.
-The FPGA runs the existing sequencer with a static VHDL constant. Python runs
-only at build time, and the FPGA design has no Python or AI runtime.
+The FPGA runs the sequencer with a static VHDL constant. Python runs only at
+build time.
 
-### From JSON to a sequencer program
-
-Use Python 3.10 or later with the repository source. There are no third-party
-packages or installation steps. Run these commands from the repository root,
-or invoke the script by absolute path from another working directory.
-
-1. Create a JSON file using the schema below. The checked-in
-   [two-device example](examples/config/board_config.json) provides a starting
-   point with fictional device behavior and values.
-2. Validate it, then inspect the resolved device addresses, widths, byte
-   orders, timing, register operands and the JSON source of each
-   instruction. Review them against the device datasheets before generating
-   VHDL.
-3. Generate the package and add it to your project. Analyze
-   `src/lm_i2c_seq_pkg.vhd` before the generated package and
-   `src/lm_i2c_sequencer.vhd`. Analyze `src/lm_i2c_master.vhd` and all of those
-   units before analyzing the top level that uses `C_PROGRAM`.
-4. Import the generated package in your top level and pass `C_PROGRAM` as
-   `g_program`. Use the complete command and response wiring in the
-   [handwritten example top](examples/sequencer/example_sequencer.vhd).
-   Connect the controller to the resolved open-drain pads.
-5. Consume `cfg_done_o`, `done_o`, `error_o` and the error diagnostics in your
-   application. For READ results, consume the ID, device, register and data
-   tuple with the `result_valid_o`/`result_ready_i` handshake.
-
-```bash
-python tools/gen_i2c_config.py validate examples/config/board_config.json
-python tools/gen_i2c_config.py inspect examples/config/board_config.json
-python tools/gen_i2c_config.py generate examples/config/board_config.json --output board_config_pkg.vhd
+```text
+JSON configuration
+  -> deterministic Python generator
+  -> static VHDL package
+  -> lm_i2c_sequencer
+  -> lm_i2c_master
+  -> external I2C devices
 ```
 
-```vhdl
--- In the top level's context clause
-use work.board_config_pkg.all;
+See the [generator quick start](#generator-quick-start) for the VHDL
+compilation order and `g_program` association. A handwritten program package
+can also supply the constant directly, as in the
+[complete example program](#complete-example-program). For READ results,
+consume the ID, device, register, and data tuple with the
+`result_valid_o`/`result_ready_i` handshake.
 
--- In the top level's architecture, before the port map
-inst_sequencer : entity work.lm_i2c_sequencer
-  generic map (
-    g_clk_freq_hz => 50_000_000,
-    g_program     => C_PROGRAM
-  )
-```
+### Drafting a device configuration
 
-The handwritten workflow still works directly with
-`examples/sequencer/example_program_pkg.vhd` and requires no Python. If you
-use an external assistant to draft JSON, describe the intended behavior and
-provide the relevant datasheet and register constraints. Review the proposed
-device-specific settings, run validation and inspection, then generate the
-package locally. The generator accepts JSON and runs offline.
+1. Identify the register definitions and initialization sequence in each
+   device's datasheet.
+2. Write a JSON description, or have an external assistant draft it from
+   those requirements.
+3. Check device addresses, register values, masks, and timing against the
+   datasheets.
+4. Run `validate` to check schema, operand ranges, and program size.
+5. Run `inspect` to see the expanded instructions.
+6. Review the instruction order and resolved operands against the intended
+   transactions and timing.
+7. Run `generate` to produce the VHDL package.
+8. Integrate the package and verify the resulting FPGA application against
+   the device requirements.
+
+The generator is deterministic and runs locally without network access or an
+external service. Schema validation checks structure and representability.
+Device-specific register correctness requires datasheet review and
+application verification.
 
 ### Schema version 1
 
@@ -874,40 +987,31 @@ operation names) are chosen so that a separate SPI generator can use the
 same conventions with `"protocol": "spi"`. This repository implements only
 I2C and has no dependency on any SPI tool.
 
-### Example JSON and inspection
+### Board example and diagnostics
 
-This fictional register is writable and readable. The finite program writes
-it once, verifies its high nibble, then signals completion.
+The fictional [board example](examples/config/board_config.json) expands to
+12 instructions. Its ADC and PLL profiles set register address and data
+widths and byte orders independently. After a startup delay, the program
+writes two ADC registers with automatic readback verification and polls a PLL
+status bit for lock. Once configuration completes, it reads three ADC
+registers at a one-second monitoring interval and labels the results with
+application IDs 0, 1, and 2.
 
-```json
-{
-  "schema_version": 1,
-  "protocol": "i2c",
-  "name": "simple_config",
-  "devices": {
-    "device_a": {
-      "address": "0x48",
-      "register_address_bits": 8,
-      "register_data_bits": 8
-    }
-  },
-  "configuration": [
-    {"op": "write", "device": "device_a", "register": 5, "value": "0x35", "verify": {"mask": "0xF0"}}
-  ]
-}
+```bash
+python3 tools/gen_i2c_config.py validate examples/config/board_config.json
+python3 tools/gen_i2c_config.py inspect examples/config/board_config.json
+python3 tools/gen_i2c_config.py generate examples/config/board_config.json --output board_config_pkg.vhd
 ```
 
-```text
- PC  SOURCE                   INSTRUCTION
-  0  configuration[0]         WRITE  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  value=0x0035
-  1  configuration[0].verify  VERIFY  'device_a' @ 0x48  register=0x0005 (8-bit)  data (8-bit)  expected=0x0035  mask=0x00F0
-  2  (end of configuration)   CONFIG_DONE
-  3  (end of program)         END_PROGRAM
-```
+When `error_o` is high, look up the zero-based `error_pc_o` in the `PC` column
+of `inspect` for the JSON used to build the FPGA image. The `SOURCE` column
+identifies the originating operation, even when one operation expands into
+several instructions. For example, PC 2 maps to `configuration[0].verify`,
+the automatic readback of the first ADC write. PC 5 maps to `configuration[2]`,
+the PLL poll. Check `error_code_o` for the cause and, for compare failures,
+check `error_expected_o` and `error_observed_o` for the words involved.
 
-`PC` is the program counter reported by the sequencer's `error_pc_o`, so a
-runtime error maps to its JSON operation through the `SOURCE` column without
-counting expanded instructions. Source labels are stable:
+Source labels are stable:
 
 | Instruction | Source |
 | --- | --- |
@@ -921,12 +1025,7 @@ counting expanded instructions. Source labels are stable:
 | LOOP_BEGIN | `monitoring` |
 | LOOP_END | `monitoring.interval_ms` |
 
-Source labels and symbolic device names are inspection metadata only. They do
-not appear in the generated VHDL.
-
-The checked-in board example expands to 12 instructions. Its startup delay,
-two writes and automatic verifies, lock poll, two loop markers, three reads
-and configuration marker appear at their actual program counters.
+Source labels and symbolic device names are inspection metadata only.
 
 ### Output and diagnostics
 
