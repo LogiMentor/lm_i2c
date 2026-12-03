@@ -44,7 +44,7 @@ def regression(ghdl: str, scratch: Path) -> None:
     generator = ROOT / "tools/gen_i2c_config.py"
     packages = []
     for source in (ROOT / "examples/config/board_config.json", SIM / "generated_config.json",
-                   SIM / "generated_timeout.json"):
+                   SIM / "generated_timeout.json", SIM / "generated_msb.json"):
         package = scratch / f"{source.stem}_pkg.vhd"
         print(run([sys.executable, str(generator), "generate", str(source), "--output", str(package)], scratch), end="")
         packages.append(str(package))
@@ -54,7 +54,7 @@ def regression(ghdl: str, scratch: Path) -> None:
     )]
     top = str(SIM / "generated_config_top.vhd")
     run([ghdl, "-a", "--std=93", *rtl, *packages, top], scratch)
-    print("VHDL-93 analysis passed for all three generated packages.")
+    print("VHDL-93 analysis passed for all four generated packages.")
     netlist = run([ghdl, "--synth", "--std=93", "generated_config_top"], scratch)
     verify_synthesis(netlist)
     print("VHDL-93 synthesis passed with one clock and no runtime multiply or divide.")
@@ -62,7 +62,9 @@ def regression(ghdl: str, scratch: Path) -> None:
     tb = "tb_lm_i2c_generated"
     run([ghdl, "-a", "--std=08", *rtl, *packages, top, str(SIM / f"{tb}.vhd")], scratch)
     run([ghdl, "-e", "--std=08", tb], scratch)
-    for case_number, description in enumerate(("periodic success", "automatic VERIFY failure", "poll timeout")):
+    for case_number, description in enumerate((
+        "periodic success", "automatic VERIFY failure", "poll timeout", "16-bit MSB-first write and verify",
+    )):
         print(f"Running JSON-generated bus case {case_number} ({description})", flush=True)
         output = run([ghdl, "-r", "--std=08", tb, f"-gg_case={case_number}",
                       "--assert-level=error", "--stop-time=20ms"], scratch)

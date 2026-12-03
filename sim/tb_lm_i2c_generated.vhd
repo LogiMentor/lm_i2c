@@ -7,6 +7,7 @@
 -- Description:
 --  Tests JSON-generated programs with a real sequencer, controller and two
 --  targets. The scoreboard samples wire bytes independently of the RTL.
+--  Case 3 writes and reads back a 16-bit MSB-first register and value.
 -------------------------------------------------------------------------------
 -- Copyright 2026 LogiMentor Srl
 -- SPDX-License-Identifier: Apache-2.0
@@ -19,7 +20,7 @@ use std.env.all;
 use work.lm_i2c_seq_pkg.all;
 
 entity tb_lm_i2c_generated is
-  generic (g_case : natural range 0 to 2 := 0);
+  generic (g_case : natural range 0 to 3 := 0);
 end entity tb_lm_i2c_generated;
 
 architecture a_tb of tb_lm_i2c_generated is
@@ -27,12 +28,25 @@ architecture a_tb of tb_lm_i2c_generated is
   begin
     if g_case = 2 then
       return work.generated_timeout_pkg.C_PROGRAM;
+    elsif g_case = 3 then
+      return work.generated_msb_pkg.C_PROGRAM;
     end if;
     return work.generated_config_pkg.C_PROGRAM;
   end function f_program;
 
   subtype t_byte is std_logic_vector(7 downto 0);
   type t_bytes is array (natural range <>) of t_byte;
+
+  -- Wire order of ADC register address 1234h: LSB first, or MSB first in case 3.
+  function f_adc_register return t_bytes is
+  begin
+    if g_case = 3 then
+      return (x"12", x"34");
+    end if;
+    return (x"34", x"12");
+  end function f_adc_register;
+
+  constant C_ADC_REGISTER : t_bytes(0 to 1) := f_adc_register;
   type t_addresses is array (0 to 1) of std_logic_vector(6 downto 0);
   constant C_ADDRESSES : t_addresses := ("1001000", "1101000");
   constant C_CLOCK_HZ  : positive := 10_000_000;
@@ -132,8 +146,8 @@ begin
         elsif s_rx_valid = '1' then
           if v_device = 0 then
             case s_index is
-              when 0 => assert s_rx_data = x"34" report "wrong first ADC register byte" severity failure;
-              when 1 => assert s_rx_data = x"12" report "wrong second ADC register byte" severity failure;
+              when 0 => assert s_rx_data = C_ADC_REGISTER(0) report "wrong first ADC register byte" severity failure;
+              when 1 => assert s_rx_data = C_ADC_REGISTER(1) report "wrong second ADC register byte" severity failure;
               when 2 => s_register(0) <= s_rx_data;
               when 3 => s_register(1) <= s_rx_data;
               when others => assert false report "extra ADC write byte" severity failure;
@@ -269,6 +283,18 @@ begin
       p_read((x"D0", x"10"), x"D1", (0 => x"80"));
       assert v_start - v_release >= 1 ms and v_start - v_release < 1020 us severity failure;
       p_terminal(err_poll_timeout, 1, x"0001", x"0080", 2, 1);
+    elsif g_case = 3 then
+      -- Register 1234h and value 5678h, both MSB first, then automatic VERIFY.
+      p_write((x"90", x"12", x"34", x"56", x"78"));
+      assert v_start - v_release >= 1 ms and v_start - v_release < 1020 us severity failure;
+      p_read((x"90", x"12", x"34"), x"91", (x"56", x"78"));
+      wait until s_done = '1' or s_error = '1';
+      for v_cycle in 0 to 40_000 loop
+        assert s_done = '1' and s_cfg = '1' and s_error = '0' and s_busy = '0' and s_result = '0' and
+               s_starts = 3 and s_stops = 2 and s_scl = 'H' and s_sda = 'H'
+          report "MSB-first program did not finish cleanly without further bus activity" severity failure;
+        wait until falling_edge(clk_sys);
+      end loop;
     else
       p_write((x"90", x"34", x"12", x"78", x"56"));
       assert v_start - v_release >= 1 ms and v_start - v_release < 1020 us severity failure;
