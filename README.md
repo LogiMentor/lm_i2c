@@ -938,8 +938,11 @@ order controls execution. Generated headers contain no timestamps or paths.
 
 `generate` requires `--output` and an existing parent directory. The output
 cannot be the input file or an alias of it, a symbolic link, a directory or
-another special file. Existing outputs are inspected without following
-symbolic links or opening special files.
+another nonregular file. The generator rejects nonregular paths during
+inspection and uses no-follow and nonblocking open flags where supported. It
+checks the opened descriptor's identity and regular-file type before reading.
+A concurrent path substitution can still cause a special file descriptor to
+be opened. The generator does not intentionally read special-file contents.
 
 - An existing output with identical bytes is reported as `Unchanged` and is
   not rewritten, so its inode, permissions and modification time remain.
@@ -955,11 +958,13 @@ symbolic links or opening special files.
 
 On POSIX systems a new output receives ordinary creation permissions, mode
 `0666` masked by the process umask: `0644` for umask `0022`, `0664` for
-`0002` and `0600` for `0077`. Replacement with `--force` keeps the read and
-write permission bits of the replaced file and never adds execute or special
-bits. Ownership, ACLs and extended attributes are not preserved: the
-replacement is a new file owned by the user running the generator. On
-Windows the operating-system defaults apply and ACLs are not changed.
+`0002` and `0600` for `0077`. When `--force` replaces a POSIX file, the
+generator creates the staging file with the replaced file's read and write
+permission bits subject to the umask. It then applies those bits through the
+descriptor before writing. It does not carry over execute or special bits.
+Replacement publishes a new file and does not preserve ownership, extended
+attributes or other metadata. The generator does not explicitly manage
+Windows ACLs. The replaced file's ACL is not guaranteed to be preserved.
 
 No-force publication requires hard-link support on the destination
 filesystem. If the link cannot be created, generation fails, writes nothing
@@ -1115,8 +1120,9 @@ The software tests cover strict parsing, schema and operand rejection,
 expansion and source mapping, literal golden VHDL and inspection output,
 deterministic bytes, CLI streams and exit codes, input-alias and symbolic-link
 refusal, and deterministic race injection for no-force publication. They also
-cover hard-link failure diagnostics, cleanup warnings and, on POSIX, output
-permissions under umasks `0022`, `0002` and `0077`.
+cover hard-link failure diagnostics, cleanup warnings, opened descriptor
+type checks and, on POSIX, staging and output permissions under controlled
+umasks.
 
 The generator regression generates packages in a temporary directory, analyzes
 them as VHDL-93, and synthesizes a concrete sequencer/controller top. It checks

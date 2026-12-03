@@ -567,7 +567,7 @@ def hard_link_failure(error: OSError) -> str:
 
 
 def read_existing(output: Path, input_identity: os.stat_result | None, limit: int, path: str) -> ExistingOutput | None:
-    """Read an existing regular output without following links or opening special files."""
+    """Validate the path and opened descriptor before reading an existing output."""
     try:
         status = os.lstat(output)
     except FileNotFoundError:
@@ -581,20 +581,22 @@ def read_existing(output: Path, input_identity: os.stat_result | None, limit: in
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(output, flags)
     with open(descriptor, "rb") as stream:
-        # Reject a path that was replaced between lstat and open.
-        if not os.path.samestat(os.fstat(stream.fileno()), status):
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(opened, status):
             raise ConfigError("output file error", path, "output changed during inspection, retry")
-        return ExistingOutput(stream.read(limit), status.st_mode)
+        if not S_ISREG(opened.st_mode):
+            raise ConfigError("output file error", path, "output must be a regular file")
+        return ExistingOutput(stream.read(limit), opened.st_mode)
 
 
 def stage_output(directory: Path, data: bytes, mode: int | None, staged: list[Path]) -> Path:
     """Write data to a new temporary file beside the output and record it for cleanup."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    creation_mode = 0o666 if mode is None else mode
     for _ in range(100):
         temporary = directory / f".i2c-{secrets.token_hex(8)}.tmp"
         try:
-            # Mode 0666 lets the operating system apply the umask as for an ordinary new file.
-            descriptor = os.open(temporary, flags, 0o666)
+            descriptor = os.open(temporary, flags, creation_mode)
         except FileExistsError:
             continue
         staged.append(temporary)

@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -786,6 +787,26 @@ class PublicationTests(unittest.TestCase):
                 else:
                     self.output.unlink()
 
+    def test_opened_nonregular_output_with_matching_identity_is_rejected(self):
+        self.output.write_bytes(b"original")
+        before = self.output.lstat()
+        opened = os.stat_result((stat.S_IFIFO | stat.S_IMODE(before.st_mode), *before[1:]))
+        self.assertTrue(os.path.samestat(before, opened))
+
+        @contextlib.contextmanager
+        def forbid_reads(descriptor, mode):
+            with open(descriptor, mode) as stream:
+                with patch.object(stream, "read", side_effect=AssertionError("read a nonregular descriptor")):
+                    yield stream
+
+        with patch.object(os, "fstat", return_value=opened), patch.object(
+            gen_i2c_config, "open", forbid_reads, create=True
+        ):
+            self.assert_publication_error("output must be a regular file", force=True)
+        self.assertEqual(self.output.read_bytes(), b"original")
+        self.assertTrue(os.path.samestat(before, self.output.lstat()))
+        self.assertEqual(self.entries(), ["input.json", "output.vhd"])
+
     def test_hard_link_failure_diagnostics(self):
         unsupported = "the filesystem does not support the hard link"
         for number, detail in (
@@ -886,6 +907,45 @@ class PermissionTests(unittest.TestCase):
                 self.assertEqual(self.output.read_bytes(), GOLDEN.encode("utf-8"))
                 self.assertEqual(self.mode(), after)
                 self.output.unlink()
+
+    def test_forced_replacement_staging_mode_at_creation(self):
+        probe = textwrap.dedent("""\
+            import os
+            import stat
+            from unittest.mock import patch
+            from gen_i2c_config import main
+
+            original_open = os.open
+
+            def inspect_creation(path, flags, *args):
+                descriptor = original_open(path, flags, *args)
+                if flags & os.O_CREAT:
+                    status = os.fstat(descriptor)
+                    print(f"{stat.S_IMODE(status.st_mode):04o} {status.st_size}")
+                return descriptor
+
+            with patch.object(os, "open", inspect_creation):
+                raise SystemExit(main())
+            """)
+        for mode, umask in ((0o600, 0o022), (0o640, 0o022), (0o644, 0o077)):
+            with self.subTest(mode=oct(mode), umask=oct(umask)):
+                self.output.write_bytes(b"different")
+                self.output.chmod(mode)
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", probe, "generate", str(REFERENCE),
+                     "--output", str(self.output), "--force"],
+                    cwd=SCRIPT.parent, umask=umask, capture_output=True, encoding="utf-8", timeout=15, check=False,
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                staged, published = result.stdout.splitlines()
+                staged_mode, staged_size = staged.split()
+                self.assertEqual(staged_size, "0")
+                allowed_mode = mode & ~umask
+                self.assertEqual(int(staged_mode, 8) & ~allowed_mode, 0,
+                                 f"staging mode {staged_mode} exceeds {allowed_mode:04o}")
+                self.assertTrue(published.startswith("Generated "))
+                self.assertEqual(self.mode(), mode)
+                self.assertEqual(self.output.read_bytes(), GOLDEN.encode("utf-8"))
 
     def test_identical_output_is_untouched(self):
         self.output.write_bytes(GOLDEN.encode("utf-8"))
