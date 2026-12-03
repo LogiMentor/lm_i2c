@@ -7,26 +7,26 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-03
+
 ### Added
 
-- Autonomous VHDL-93 I2C configuration and monitoring sequencer, with a
-  static typed instruction program, masked verification, deadline-based
-  polling, periodic monitoring, and backpressured results.
-- Concrete sequencer/controller example and command, resolved-bus, reset,
-  timer, invalid-program, and synthesis checks in both regression runners.
-- Deterministic JSON-to-VHDL configuration generator with schema version 1,
-  a required `"protocol": "i2c"` discriminator, symbolic device profiles with
-  `register_address_byte_order` and `register_data_byte_order`, and local
-  validation, inspection, and generation commands. Writes can expand into
-  automatic readback verification with a full-width or explicit mask.
-- Inspection listing with a JSON source column that maps each program counter
-  reported by `error_pc_o` to its configuration or monitoring operation.
-- Atomic generated-file publication that keeps a concurrently created file,
-  reports identical concurrent output as unchanged, uses ordinary POSIX
-  creation permissions, and keeps permission bits on forced replacement.
-- Generated-program VHDL-93 analysis and synthesis, resolved-bus simulation
-  of success, terminal failures and 16-bit MSB-first operands, and Python
-  verification on Ubuntu and native Windows.
+- Synthesizable VHDL-93 sequencer for autonomous configuration and monitoring
+  across multiple I2C devices. Static typed programs support startup delays,
+  register reads and writes, masked readback verification, conditional polling,
+  and periodic monitoring, with backpressured results and structured diagnostics.
+- Deterministic, standard-library Python JSON-to-VHDL generator with versioned
+  schema v1, an explicit I2C protocol discriminator, and symbolic device
+  profiles with independent register address and data formats. The `validate`,
+  `inspect`, and `generate` commands check configurations, map instruction PCs
+  to JSON operations, and emit static VHDL packages.
+- Atomic output publication with no overwrite by default, unchanged output
+  detection, and read/write permission preservation on forced POSIX replacement.
+- Handwritten VHDL and JSON integration examples, Python and GHDL verification
+  on Ubuntu and native Windows, and generated-program integration tests on a
+  resolved bus using the real controller and targets.
+
+The existing controller/master and target interfaces are unchanged.
 
 ## 0.1.0 - 2026-08-09
 
