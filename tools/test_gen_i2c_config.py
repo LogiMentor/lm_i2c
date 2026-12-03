@@ -759,7 +759,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.output.stat().st_ino, inodes[0])
         self.assertEqual(self.entries(), ["input.json", "output.vhd"])
 
-    def test_race_invalid_outputs_are_rejected(self):
+    def assert_race_invalid_outputs_are_rejected(self, force):
         target = self.scratch / "target.vhd"
         target.write_bytes(GOLDEN.encode("utf-8"))
         competitors = [
@@ -777,8 +777,21 @@ class PublicationTests(unittest.TestCase):
             competitors.append(("FIFO", os.mkfifo, "output must be a regular file"))
         for label, competitor, detail in competitors:
             with self.subTest(competitor=label):
-                with self.race(competitor):
-                    self.assert_publication_error(detail)
+                if force:
+                    self.output.write_bytes(b"original")
+                raced = []
+
+                def substitute(path):
+                    if force:
+                        path.unlink()
+                    competitor(path)
+                    raced.append(path.lstat())
+
+                with self.race(substitute):
+                    self.assert_publication_error(detail, force=force)
+                after = self.output.lstat()
+                self.assertTrue(os.path.samestat(raced[0], after))
+                self.assertEqual(after.st_mode, raced[0].st_mode)
                 self.assertEqual(self.source.read_bytes(), REFERENCE.read_bytes())
                 self.assertEqual(target.read_bytes(), GOLDEN.encode("utf-8"))
                 self.assertEqual(self.entries(), ["input.json", "output.vhd", "target.vhd"])
@@ -787,25 +800,52 @@ class PublicationTests(unittest.TestCase):
                 else:
                     self.output.unlink()
 
+    def test_race_invalid_outputs_are_rejected(self):
+        self.assert_race_invalid_outputs_are_rejected(force=False)
+
+    def test_force_rejects_unsafe_destination_substitutions(self):
+        self.assert_race_invalid_outputs_are_rejected(force=True)
+
+    def forbid_output_reads(self):
+        @contextlib.contextmanager
+        def guarded_open(descriptor, mode):
+            with open(descriptor, mode) as stream:
+                with patch.object(stream, "read", side_effect=AssertionError("read an unverified output descriptor")):
+                    yield stream
+
+        return patch.object(gen_i2c_config, "open", guarded_open, create=True)
+
     def test_opened_nonregular_output_with_matching_identity_is_rejected(self):
         self.output.write_bytes(b"original")
         before = self.output.lstat()
         opened = os.stat_result((stat.S_IFIFO | stat.S_IMODE(before.st_mode), *before[1:]))
         self.assertTrue(os.path.samestat(before, opened))
 
-        @contextlib.contextmanager
-        def forbid_reads(descriptor, mode):
-            with open(descriptor, mode) as stream:
-                with patch.object(stream, "read", side_effect=AssertionError("read a nonregular descriptor")):
-                    yield stream
-
-        with patch.object(os, "fstat", return_value=opened), patch.object(
-            gen_i2c_config, "open", forbid_reads, create=True
-        ):
+        with patch.object(os, "fstat", return_value=opened), self.forbid_output_reads():
             self.assert_publication_error("output must be a regular file", force=True)
         self.assertEqual(self.output.read_bytes(), b"original")
         self.assertTrue(os.path.samestat(before, self.output.lstat()))
         self.assertEqual(self.entries(), ["input.json", "output.vhd"])
+
+    def test_rejects_path_substitutions_detected_after_open(self):
+        self.output.write_bytes(b"original")
+        before = self.output.lstat()
+        other = self.scratch / "other.vhd"
+        other.write_bytes(b"other")
+        input_identity = self.source.stat()
+        # Simulate seeing a symlink after opening the original file, without needing symlink privileges.
+        symlink = os.stat_result((stat.S_IFLNK, *before[1:]))
+        for label, after, detail in (
+            ("different regular file", other.lstat(), "changed during inspection"),
+            ("missing path", FileNotFoundError(), "changed during inspection"),
+            ("input alias", input_identity, "refers to the input JSON file"),
+            ("symlink", symlink, "not a symbolic link"),
+        ):
+            with self.subTest(substitution=label):
+                with patch.object(os, "lstat", side_effect=[before, after]), self.forbid_output_reads():
+                    with self.assertRaisesRegex(ConfigError, detail):
+                        gen_i2c_config.read_existing(self.output, input_identity, 16, ascii(self.output.name))
+        self.assertEqual(self.output.read_bytes(), b"original")
 
     def test_hard_link_failure_diagnostics(self):
         unsupported = "the filesystem does not support the hard link"

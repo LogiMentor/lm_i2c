@@ -566,8 +566,8 @@ def hard_link_failure(error: OSError) -> str:
             "atomic replacement instead and can replace a file that another process creates at the same path")
 
 
-def read_existing(output: Path, input_identity: os.stat_result | None, limit: int, path: str) -> ExistingOutput | None:
-    """Validate the path and opened descriptor before reading an existing output."""
+def inspect_output(output: Path, input_identity: os.stat_result | None, path: str) -> os.stat_result | None:
+    """Inspect the output directory entry without following a final symlink."""
     try:
         status = os.lstat(output)
     except FileNotFoundError:
@@ -578,6 +578,14 @@ def read_existing(output: Path, input_identity: os.stat_result | None, limit: in
         raise ConfigError("output file error", path, "output refers to the input JSON file")
     if not S_ISREG(status.st_mode):
         raise ConfigError("output file error", path, "output must be a regular file")
+    return status
+
+
+def read_existing(output: Path, input_identity: os.stat_result | None, limit: int, path: str) -> ExistingOutput | None:
+    """Validate the path and opened descriptor before reading an existing output."""
+    status = inspect_output(output, input_identity, path)
+    if status is None:
+        return None
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(output, flags)
     with open(descriptor, "rb") as stream:
@@ -586,6 +594,9 @@ def read_existing(output: Path, input_identity: os.stat_result | None, limit: in
             raise ConfigError("output file error", path, "output changed during inspection, retry")
         if not S_ISREG(opened.st_mode):
             raise ConfigError("output file error", path, "output must be a regular file")
+        current = inspect_output(output, input_identity, path)
+        if current is None or not os.path.samestat(opened, current):
+            raise ConfigError("output file error", path, "output changed during inspection, retry")
         return ExistingOutput(stream.read(limit), opened.st_mode)
 
 
@@ -635,6 +646,7 @@ def publish_output(input_path: Path, output: Path, data: bytes, force: bool, sta
     mode = S_IMODE(existing.mode) & 0o666 if existing is not None and os.name == "posix" else None
     temporary = stage_output(output.parent, data, mode, staged)
     if force:
+        inspect_output(output, input_identity, path)
         temporary.replace(output)
         return "Generated"
     try:

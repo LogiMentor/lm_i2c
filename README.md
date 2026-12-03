@@ -939,41 +939,51 @@ order controls execution. Generated headers contain no timestamps or paths.
 `generate` requires `--output` and an existing parent directory. The output
 cannot be the input file or an alias of it, a symbolic link, a directory or
 another nonregular file. The generator rejects nonregular paths during
-inspection and uses no-follow and nonblocking open flags where supported. It
-checks the opened descriptor's identity and regular-file type before reading.
-A concurrent path substitution can still cause a special file descriptor to
-be opened. The generator does not intentionally read special-file contents.
+inspection and uses `O_NOFOLLOW` and `O_NONBLOCK` where supported.
+`O_NOFOLLOW` is unavailable on some platforms, including Windows in the
+current implementation. Before reading, the generator verifies that the
+descriptor refers to a regular file and that another inspection of the path
+still identifies that file. A concurrent substitution can still cause the
+open to follow an unexpected path or open a special file. The generator does
+not intentionally read special-file contents.
 
 - An existing output with identical bytes is reported as `Unchanged` and is
   not rewritten, so its inode, permissions and modification time remain.
 - A different existing regular file requires `--force`.
 - Output is staged in a temporary file in the destination directory and
   published only after validation.
-- Without `--force`, a new output is published with a filesystem hard link.
+- Omit `--force` when overwriting must be prevented. A new output is published
+  with a filesystem hard link.
   Publication is atomic and fails rather than replace a file that another
   process creates at the same path during generation. If that file has
   identical bytes, generation reports `Unchanged` and keeps it. A different
   file is kept and generation fails.
-- With `--force`, the staged file atomically replaces the output.
+- `--force` authorizes atomic replacement of the directory entry at the
+  specified output path. The generator rejects a symlink, directory, other
+  nonregular file or input alias if it sees one during the final inspection.
+
+These inspections are defensive checks. The destination can still change
+between the final inspection and replacement. Run the generator in trusted
+directories and avoid renaming or replacing the input or output paths
+concurrently.
 
 On POSIX systems a new output receives ordinary creation permissions, mode
 `0666` masked by the process umask: `0644` for umask `0022`, `0664` for
-`0002` and `0600` for `0077`. When `--force` replaces a POSIX file, the
-generator creates the staging file with the replaced file's read and write
-permission bits subject to the umask. It then applies those bits through the
-descriptor before writing. It does not carry over execute or special bits.
-Replacement publishes a new file and does not preserve ownership, extended
-attributes or other metadata. The generator does not explicitly manage
-Windows ACLs. The replaced file's ACL is not guaranteed to be preserved.
+`0002` and `0600` for `0077`. For forced replacement of an existing POSIX
+output, the generator creates the staging file with the read and write bits
+from the initial inspection, subject to the umask. It then applies those bits
+through the descriptor before writing. It does not carry over execute or
+special bits. Replacement publishes a new file and does not preserve
+ownership, extended attributes or other metadata. The generator does not
+explicitly manage Windows ACLs. The replaced file's ACL is not guaranteed to
+be preserved.
 
 No-force publication requires hard-link support on the destination
 filesystem. If the link cannot be created, generation fails, writes nothing
 and reports the operating-system error. The diagnostic says when the error
 identifies an unsupported operation. A permission error is reported as
 ambiguous, because it can mean either missing hard-link support or a policy
-that forbids linking. The generator never falls back to replacement. Use
-`--force` only when replacing a file at that path is acceptable, because
-another process can still create the path before the next run. Hard-link
+that forbids linking. The generator never falls back to replacement. Hard-link
 publication is verified on Linux and Windows NTFS in CI. FAT, exFAT, network
 filesystems and macOS have not been tested.
 
@@ -1113,22 +1123,26 @@ Python 3.10 and 3.14.
 
 ```text
 python -B -m unittest discover -s tools -p "test_gen_i2c_config.py"
+python -B -m unittest discover -s sim -p "test_run_config_regression.py"
 python -B sim/run_config_regression.py
 ```
 
 The software tests cover strict parsing, schema and operand rejection,
 expansion and source mapping, literal golden VHDL and inspection output,
 deterministic bytes, CLI streams and exit codes, input-alias and symbolic-link
-refusal, and deterministic race injection for no-force publication. They also
-cover hard-link failure diagnostics, cleanup warnings, opened descriptor
-type checks and, on POSIX, staging and output permissions under controlled
-umasks.
+refusal, and deterministic race injection for both publication policies and
+the post-open path inspection. They also cover hard-link failure diagnostics,
+cleanup warnings, descriptor type checks and, on POSIX, staging and output
+permissions under controlled umasks.
 
 The generator regression generates packages in a temporary directory, analyzes
-them as VHDL-93, and synthesizes a concrete sequencer/controller top. It checks
-the resolved wire bytes, register readback, delayed lock, periodic results,
-result backpressure, terminal VERIFY failure, polling timeout and a 16-bit
-MSB-first register write with automatic verification, using real targets.
+them as VHDL-93, and synthesizes a concrete sequencer/controller top. It scans
+the GHDL netlist text for clock usage and multiplication or division operators.
+Mapped FPGA resource utilization is outside the scope of this textual check.
+The regression checks the resolved wire bytes, register readback, delayed
+lock, periodic results, result backpressure, terminal VERIFY failure, polling
+timeout and a 16-bit MSB-first register write with automatic verification,
+using real targets.
 Each simulation requires exactly one literal success marker and a zero
 simulator exit code. The regression removes its temporary work on success and
 failure.

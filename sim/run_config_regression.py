@@ -16,22 +16,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SIM = ROOT / "sim"
 MARKER = "JSON-generated I2C bus self-check passed"
+VHDL_NON_CODE = re.compile(
+    r"--[^\r\n]*"
+    r'|"(?:[^"\r\n]|"")*"|%(?:[^%\r\n]|%%)*%'
+    r"|\\(?:[^\\\r\n]|\\\\)*\\(?:\s*'(?=\s*\())?"
+    # Consume the tick of a qualified expression before looking for a character literal.
+    r"|\b[A-Za-z]\w*\s*'(?=\s*\()|'[^\r\n]'"
+)
 
 
-def run(arguments, directory):
+def run(arguments, directory, *, stdout_only=False):
     result = subprocess.run(
-        arguments, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        arguments, cwd=directory, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if stdout_only else subprocess.STDOUT,
         encoding="utf-8", errors="replace", timeout=120, check=False,
     )
     if result.returncode:
-        print(result.stdout, end="", file=sys.stderr)
+        print(result.stdout + (result.stderr or ""), end="", file=sys.stderr)
         raise RuntimeError(f"{Path(arguments[0]).name} exited with status {result.returncode}")
     return result.stdout
 
 
 def verify_synthesis(netlist: str) -> None:
-    source = re.sub(r"--[^\n]*", "", netlist)
-    if re.search(r"\s[*/]\s", source):
+    source = VHDL_NON_CODE.sub(" ", netlist)
+    # Exponentiation and inequality are distinct tokens.
+    if re.search(r"(?<!\*)\*(?!\*)|/(?![=])", source):
         raise RuntimeError("runtime multiplication or division in the synthesized top")
     clocks = set(re.findall(r"rising_edge\s*\(\s*(\w+)", source, re.IGNORECASE))
     if clocks != {"clk_i"}:
@@ -41,6 +50,8 @@ def verify_synthesis(netlist: str) -> None:
 def regression(ghdl: str, scratch: Path) -> None:
     print(run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools",
                "-p", "test_gen_i2c_config.py"], ROOT), end="")
+    print(run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "sim",
+               "-p", "test_run_config_regression.py"], ROOT), end="")
     generator = ROOT / "tools/gen_i2c_config.py"
     packages = []
     for source in (ROOT / "examples/config/board_config.json", SIM / "generated_config.json",
@@ -55,9 +66,11 @@ def regression(ghdl: str, scratch: Path) -> None:
     top = str(SIM / "generated_config_top.vhd")
     run([ghdl, "-a", "--std=93", *rtl, *packages, top], scratch)
     print("VHDL-93 analysis passed for all four generated packages.")
-    netlist = run([ghdl, "--synth", "--std=93", "generated_config_top"], scratch)
+    # GHDL writes diagnostics with filesystem paths to stderr and VHDL to stdout.
+    netlist = run([ghdl, "--synth", "--std=93", "generated_config_top"], scratch, stdout_only=True)
     verify_synthesis(netlist)
-    print("VHDL-93 synthesis passed with one clock and no runtime multiply or divide.")
+    print("VHDL-93 synthesis passed. The netlist text shows only clk_i rising edges "
+          "and no multiply or divide operators.")
 
     tb = "tb_lm_i2c_generated"
     run([ghdl, "-a", "--std=08", *rtl, *packages, top, str(SIM / f"{tb}.vhd")], scratch)
