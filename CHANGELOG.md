@@ -7,6 +7,14 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+### Added
+
+- Autonomous VHDL-93 I2C configuration and monitoring sequencer, with a
+  static typed instruction program, masked verification, deadline-based
+  polling, periodic monitoring, and backpressured results.
+- Concrete sequencer/controller example and command, resolved-bus, reset,
+  timer, invalid-program, and synthesis checks in both regression runners.
+
 ## 0.1.0 - 2026-08-09
 
 ### Added
