@@ -546,7 +546,7 @@ after synchronous reset release.
 | `rsp_data_i` | in | `std_logic_vector(7 downto 0)`. Controller received byte. |
 | `rsp_ready_o` | out | `std_logic`. Connect to controller `rsp_ready_i`. |
 | `busy_o` | out | `std_logic`. High during execution, controller handshakes, recovery, delays, periodic intervals, and result backpressure. Low in reset, at finite completion, and at terminal error. |
-| `delay_wait_o` | out | `std_logic`. High while waiting for a delay, poll interval, or periodic interval. |
+| `delay_wait_o` | out | `std_logic`. Informational only. High during explicit timer-wait states for delays, polling intervals, and periodic intervals. It excludes the `WAIT_UNTIL` comparison/dispatch cycle, so a polling interval that rounds to one system-clock cycle may leave it low. Exact elapsed polling time requires a separate measurement. |
 | `cfg_done_o` | out | `std_logic`. High from `CONFIG_DONE` until reset, including during monitoring and after any later error. |
 | `done_o`, `error_o` | out | `std_logic`. Mutually exclusive sticky finite-program success and terminal failure flags. |
 | `error_code_o`, `error_cleanup_o` | out | `t_i2c_seq_error`. Primary and secondary failure codes, valid when `error_o` is high. |
