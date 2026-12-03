@@ -86,7 +86,7 @@ report_failure() {
 is_text_path() {
   lower=${1,,}
   case "$lower" in
-    *.cfg|*.conf|*.ini|*.json|*.md|*.ps1|*.sh|*.tcl|*.toml|*.txt|*.vhd|*.vhdl|*.yaml|*.yml)
+    *.cfg|*.conf|*.ini|*.json|*.md|*.ps1|*.py|*.sh|*.tcl|*.toml|*.txt|*.vhd|*.vhdl|*.yaml|*.yml)
       return 0
       ;;
   esac

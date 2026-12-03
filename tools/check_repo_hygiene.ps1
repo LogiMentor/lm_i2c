@@ -148,7 +148,7 @@ function Test-TextPath {
 
   $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
   if (@(
-    ".cfg", ".conf", ".ini", ".json", ".md", ".ps1", ".sh", ".tcl",
+    ".cfg", ".conf", ".ini", ".json", ".md", ".ps1", ".py", ".sh", ".tcl",
     ".toml", ".txt", ".vhd", ".vhdl", ".yaml", ".yml"
   ) -contains $extension) {
     return $true

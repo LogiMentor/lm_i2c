@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "protocol": "i2c",
+  "name": "generated_config",
+  "devices": {
+    "adc": {
+      "address": "0x48",
+      "register_address_bits": 16,
+      "register_data_bits": 16,
+      "register_address_byte_order": "lsb_first",
+      "register_data_byte_order": "lsb_first"
+    },
+    "pll": {
+      "address": "0x68",
+      "register_address_bits": 8,
+      "register_data_bits": 8
+    }
+  },
+  "startup_delay_ms": 1,
+  "configuration": [
+    {"op": "write", "device": "adc", "register": "0x1234", "value": "0x5678", "verify": true},
+    {"op": "verify", "device": "adc", "register": "0x1234", "expected": "0x56FF", "mask": "0xFF00"},
+    {"op": "write", "device": "pll", "register": 9, "value": "0xA6"},
+    {
+      "op": "wait_until",
+      "device": "pll",
+      "register": "0x10",
+      "expected": 1,
+      "mask": 1,
+      "poll_interval_ms": 1,
+      "timeout_ms": 5
+    }
+  ],
+  "monitoring": {
+    "interval_ms": 3,
+    "operations": [
+      {"op": "read", "device": "adc", "register": "0x1234", "id": 17},
+      {"op": "read", "device": "pll", "register": 9, "id": 255}
+    ]
+  }
+}

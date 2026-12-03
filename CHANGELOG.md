@@ -14,6 +14,19 @@ unreleased changes under the heading below.
   polling, periodic monitoring, and backpressured results.
 - Concrete sequencer/controller example and command, resolved-bus, reset,
   timer, invalid-program, and synthesis checks in both regression runners.
+- Deterministic JSON-to-VHDL configuration generator with schema version 1,
+  a required `"protocol": "i2c"` discriminator, symbolic device profiles with
+  `register_address_byte_order` and `register_data_byte_order`, and local
+  validation, inspection, and generation commands. Writes can expand into
+  automatic readback verification with a full-width or explicit mask.
+- Inspection listing with a JSON source column that maps each program counter
+  reported by `error_pc_o` to its configuration or monitoring operation.
+- Atomic generated-file publication that keeps a concurrently created file,
+  reports identical concurrent output as unchanged, uses ordinary POSIX
+  creation permissions, and keeps permission bits on forced replacement.
+- Generated-program VHDL-93 analysis and synthesis, resolved-bus simulation
+  of success, terminal failures and 16-bit MSB-first operands, and Python
+  verification on Ubuntu and native Windows.
 
 ## 0.1.0 - 2026-08-09
 

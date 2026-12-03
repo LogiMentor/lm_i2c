@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "protocol": "i2c",
+  "name": "generated_msb",
+  "devices": {
+    "adc": {
+      "address": "0x48",
+      "register_address_bits": 16,
+      "register_data_bits": 16,
+      "register_address_byte_order": "msb_first",
+      "register_data_byte_order": "msb_first"
+    }
+  },
+  "startup_delay_ms": 1,
+  "configuration": [
+    {"op": "write", "device": "adc", "register": "0x1234", "value": "0x5678", "verify": true}
+  ]
+}
