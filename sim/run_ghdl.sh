@@ -83,8 +83,10 @@ run_with_marker() {
     return "$simulator_status"
   fi
 
-  marker_count=$(grep -F -c -- "$marker" "$output_file" || true)
-  if [[ "$marker_count" != "1" ]]; then
+  marker_count=$(
+    { grep -F -o -- "$marker" "$output_file" || true; } | wc -l
+  )
+  if ((marker_count != 1)); then
     printf 'Expected exactly one success marker: %s\n' "$marker" >&2
     return 1
   fi
