@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "name": "board_config",
+  "devices": {
+    "adc": {
+      "address": "0x48",
+      "register_address_bits": 8,
+      "register_data_bits": 16,
+      "data_byte_order": "msb_first"
+    },
+    "pll": {
+      "address": "0x68",
+      "register_address_bits": 16,
+      "register_data_bits": 8,
+      "address_byte_order": "msb_first"
+    }
+  },
+  "startup_delay_ms": 100,
+  "configuration": [
+    {"op": "write", "device": "adc", "register": 5, "value": "0x1234", "verify": true},
+    {"op": "write", "device": "adc", "register": 6, "value": "0x3456", "verify": true},
+    {
+      "op": "wait_until",
+      "device": "pll",
+      "register": "0x0010",
+      "expected": "0x01",
+      "mask": "0x01",
+      "poll_interval_ms": 10,
+      "timeout_ms": 500
+    }
+  ],
+  "monitoring": {
+    "interval_ms": 1000,
+    "operations": [
+      {"op": "read", "device": "adc", "register": 3, "id": 0},
+      {"op": "read", "device": "adc", "register": 4, "id": 1},
+      {"op": "read", "device": "adc", "register": 5, "id": 2}
+    ]
+  }
+}
