@@ -324,6 +324,21 @@ begin
       s_state <= st_execute;
     end procedure p_next_instruction;
 
+    procedure p_schedule_poll_retry is
+    begin
+      -- A counter of one expires on this edge. Check the deadline first
+      -- even on the first comparison edge after a complete response.
+      if s_deadline <= 1 then
+        p_compare_fail(err_poll_timeout, s_read_data);
+      elsif s_wait_cycles <= 1 then
+        s_phase       <= phase_device_write;
+        s_second_byte <= false;
+        s_state       <= st_command;
+      else
+        s_state <= st_poll_delay;
+      end if;
+    end procedure p_schedule_poll_retry;
+
   begin
     if rising_edge(clk_i) then
       if rst_n_i = '0' then
@@ -492,17 +507,11 @@ begin
             elsif s_instr.opcode = op_verify then
               p_compare_fail(err_verify, s_read_data);
             else
-              s_state <= st_poll_delay;
+              p_schedule_poll_retry;
             end if;
 
           when st_poll_delay =>
-            if s_deadline <= 1 then
-              p_compare_fail(err_poll_timeout, s_read_data);
-            elsif s_wait_cycles <= 1 then
-              s_phase       <= phase_device_write;
-              s_second_byte <= false;
-              s_state       <= st_command;
-            end if;
+            p_schedule_poll_retry;
 
           when st_result =>
             if result_ready_i = '1' then

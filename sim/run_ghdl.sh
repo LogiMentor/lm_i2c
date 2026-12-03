@@ -307,14 +307,14 @@ run_expected_failure \
   -gg_i2c_freq_hz=333000 \
   --assert-level=error
 
-for seq_case in {0..16} {20..30}; do
+for seq_case in {0..18} {20..40}; do
   printf 'Running sequencer command case %s\n' "$seq_case"
   run_with_marker "lm_i2c_sequencer command self-check passed" "$work_root/seq-command-$seq_case.txt" \
     "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_sequencer \
     -gg_case="$seq_case" --assert-level=error --stop-time="$stop_time"
 done
 
-for bus_case in {0..4}; do
+for bus_case in {0..6}; do
   printf 'Running sequencer bus case %s\n' "$bus_case"
   run_with_marker "lm_i2c_sequencer bus self-check passed" "$work_root/seq-bus-$bus_case.txt" \
     "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_seq_bus \

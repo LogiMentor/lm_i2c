@@ -498,7 +498,7 @@ try {
       "--assert-level=error"
     )
 
-  foreach ($seqCase in ((0..16) + (20..30))) {
+  foreach ($seqCase in ((0..18) + (20..40))) {
     Write-Host "Running sequencer command case $seqCase"
     Invoke-GhdlWithMarker `
       -Marker "lm_i2c_sequencer command self-check passed" `
@@ -509,7 +509,7 @@ try {
       )
   }
 
-  foreach ($busCase in 0..4) {
+  foreach ($busCase in 0..6) {
     Write-Host "Running sequencer bus case $busCase"
     Invoke-GhdlWithMarker `
       -Marker "lm_i2c_sequencer bus self-check passed" `
