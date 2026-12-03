@@ -5,7 +5,7 @@
 set -euo pipefail
 
 ghdl_bin=${GHDL:-ghdl}
-stop_time=100ms
+stop_time=200ms
 
 usage() {
   printf '%s\n' "Usage: run_ghdl.sh [--stop-time <GHDL time>]" >&2
@@ -51,6 +51,20 @@ target_reset_tb="$script_dir/tb_lm_i2c_target_reset.vhd"
 target_invalid_tb="$script_dir/tb_lm_i2c_target_invalid.vhd"
 master_marker="lm_i2c_master self-check passed"
 target_marker="lm_i2c_target functional self-check passed"
+
+sequencer_rtl=(
+  "$repo_root/src/lm_i2c_seq_pkg.vhd"
+  "$repo_root/src/lm_i2c_sequencer.vhd"
+  "$repo_root/examples/sequencer/example_program_pkg.vhd"
+  "$repo_root/examples/sequencer/example_sequencer.vhd"
+)
+sequencer_tests=(
+  "$script_dir/i2c_seq_register_model.vhd"
+  "$script_dir/tb_lm_i2c_sequencer.vhd"
+  "$script_dir/tb_lm_i2c_seq_bus.vhd"
+  "$script_dir/tb_lm_i2c_seq_invalid.vhd"
+  "$script_dir/tb_lm_i2c_seq_timer.vhd"
+)
 
 cd -- "$work_root"
 
@@ -98,7 +112,7 @@ run_expected_failure() {
 }
 
 "$ghdl_bin" -a --std=93 --workdir="$rtl_work" \
-  "$master_rtl" "$target_rtl"
+  "$master_rtl" "$target_rtl" "${sequencer_rtl[@]}"
 "$ghdl_bin" --synth --std=93 --workdir="$rtl_work" \
   -gg_clk_freq_hz=50000000 \
   -gg_i2c_freq_hz=400000 \
@@ -109,17 +123,23 @@ run_expected_failure() {
   -gg_i2c_freq_hz=400000 \
   lm_i2c_target \
   >"$work_root/target-synthesis.txt"
+"$ghdl_bin" --synth --std=93 --workdir="$rtl_work" example_sequencer \
+  >"$work_root/sequencer-synthesis.txt"
 
 "$ghdl_bin" -a --std=08 --workdir="$sim_work" \
-  "$master_rtl" "$target_rtl" \
+  "$master_rtl" "$target_rtl" "${sequencer_rtl[@]}" \
   "$master_tb" "$master_reset_tb" "$master_invalid_tb" \
-  "$target_tb" "$target_reset_tb" "$target_invalid_tb"
+  "$target_tb" "$target_reset_tb" "$target_invalid_tb" "${sequencer_tests[@]}"
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_invalid
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_invalid
+
+for top in tb_lm_i2c_sequencer tb_lm_i2c_seq_bus tb_lm_i2c_seq_invalid tb_lm_i2c_seq_timer; do
+  "$ghdl_bin" -e --std=08 --workdir="$sim_work" "$top"
+done
 
 config_index=0
 for config in \
@@ -287,5 +307,61 @@ run_expected_failure \
   -gg_i2c_freq_hz=333000 \
   --assert-level=error
 
+for seq_case in {0..16} {20..30}; do
+  printf 'Running sequencer command case %s\n' "$seq_case"
+  run_with_marker "lm_i2c_sequencer command self-check passed" "$work_root/seq-command-$seq_case.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_sequencer \
+    -gg_case="$seq_case" --assert-level=error --stop-time="$stop_time"
+done
+
+for bus_case in {0..4}; do
+  printf 'Running sequencer bus case %s\n' "$bus_case"
+  run_with_marker "lm_i2c_sequencer bus self-check passed" "$work_root/seq-bus-$bus_case.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_seq_bus \
+    -gg_case="$bus_case" --assert-level=error --stop-time="$stop_time"
+done
+
+for config in "10000000 3" "50000000 3" "100000000 3" "12345679 3" "10000000 100"; do
+  read -r clock_hz delay_ms <<<"$config"
+  run_with_marker "lm_i2c_sequencer timer self-check passed" "$work_root/seq-timer-$clock_hz-$delay_ms.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_seq_timer \
+    -gg_clock_hz="$clock_hz" -gg_delay_ms="$delay_ms" --assert-level=error --stop-time="$stop_time"
+done
+
+seq_invalid_messages=(
+  "sequencer program is empty"
+  "sequencer program must have ascending indices"
+  "sequencer program must have ascending indices"
+  "sequencer program must have ascending indices"
+  "sequencer requires an ordinary 7-bit device address"
+  "sequencer requires an ordinary 7-bit device address"
+  "sequencer register address does not fit its width"
+  "sequencer value does not fit its width"
+  "sequencer value does not fit its width"
+  "sequencer mask must be nonzero and fit its width"
+  "sequencer mask must be nonzero and fit its width"
+  "sequencer poll interval and timeout must be positive"
+  "sequencer poll interval and timeout must be positive"
+  "sequencer LOOP_END requires LOOP_BEGIN"
+  "sequencer nested LOOP_BEGIN"
+  "sequencer instruction after terminal opcode"
+  "sequencer instruction after terminal opcode"
+  "sequencer program requires CONFIG_DONE"
+  "sequencer has more than one CONFIG_DONE"
+  "sequencer LOOP_BEGIN must follow CONFIG_DONE"
+  "sequencer program must end with END_PROGRAM or LOOP_END"
+  "sequencer periodic program must end with LOOP_END"
+  "sequencer loop interval must be positive"
+  "sequencer monitoring body is empty"
+  "sequencer monitoring body requires register instructions"
+  "sequencer value does not fit its width"
+)
+for invalid_case in "${!seq_invalid_messages[@]}"; do
+  printf 'Running sequencer invalid-program case %s\n' "$invalid_case"
+  run_expected_failure "${seq_invalid_messages[$invalid_case]}" "$work_root/seq-invalid-$invalid_case.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_seq_invalid \
+    -gg_case="$invalid_case" --assert-level=error
+done
+
 printf '%s\n' \
-  "All I2C controller and target regressions, VHDL-93 analysis, and synthesis checks passed."
+  "All I2C regressions, VHDL-93 analysis, and synthesis checks passed."
