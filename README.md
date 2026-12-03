@@ -553,7 +553,7 @@ after synchronous reset release.
 | `error_pc_o` | out | `t_i2c_pc`. Zero-based failing instruction index, valid when `error_o` is high. |
 | `error_expected_o`, `error_observed_o` | out | `t_i2c_word`. Full words for compare failures, zero for other errors. |
 | `result_valid_o`, `result_ready_i` | out, in | `std_logic`. A rising edge with both high consumes one result. |
-| `result_id_o` | out | `t_i2c_result_id`. Program-defined identifier. |
+| `result_id_o` | out | `t_i2c_result_id`. Opaque application-defined metadata. IDs may repeat. |
 | `result_dev_o` | out | `std_logic_vector(6 downto 0)`. Unshifted device address. |
 | `result_reg_o`, `result_data_o` | out | `t_i2c_word`. Register address and value. Eight-bit quantities are zero-extended. |
 
@@ -563,6 +563,11 @@ after receipt of the final byte response and physical STOP. It keeps every
 field stable with VALID high until the application accepts it. The sequencer
 holds the current instruction and leaves the bus released while the result is
 pending. VERIFY and WAIT_UNTIL consume values internally.
+
+The result tuple is `result_id_o`, `result_dev_o`, `result_reg_o`, and
+`result_data_o`. Two READ instructions may use the same `result_id`, including
+reads of different devices or registers. An application can require unique IDs
+for its own use.
 
 ### Static program format
 
@@ -581,26 +586,40 @@ same format intended for a future deterministic JSON-to-VHDL generator.
 | `delay_ms`, `poll_ms`, `timeout_ms`, `loop_ms` | `t_i2c_ms` (0..65,535 milliseconds) | 0 |
 | `result_id` | `t_i2c_result_id` (0..255) | 0 |
 
-| Opcode | Behavior and additional fields |
-| --- | --- |
-| `op_write` | Write one register using `value`. |
-| `op_read` | Read one register and publish it with `result_id`. |
-| `op_verify` | Read one register and compare it with `value` under `mask`. |
-| `op_delay` | Wait `delay_ms`. A zero duration advances immediately at dispatch. |
-| `op_wait_until` | Read immediately and poll for a masked match using `value`, `mask`, `poll_ms`, and `timeout_ms`. |
-| `op_config_done` | Latch configuration success. Supply exactly one marker. |
-| `op_loop_begin` | Start the periodic pass. It must follow the configuration marker. |
-| `op_loop_end` | Repeat the nonempty register-instruction body at `loop_ms`. Ends a periodic program. |
-| `op_end_program` | Latch finite-program success and stop. Ends a finite program. |
+The common register operands are `device`, `reg_addr`, `addr_width`,
+`data_width`, `addr_order`, and `data_order`.
 
-Each register opcode uses `device`, `reg_addr`, both widths and both byte
-orders. Byte order applies independently to each two-byte quantity. I2C
-bits within each byte travel MSB first. Width-8 addresses, written or
-expected values, and masks must have zero upper bytes. A compare mask must
-be nonzero. Poll intervals, timeouts, and loop intervals must be positive.
-Other fields are ignored where unused. Program assertions reject invalid
-values and structure at elaboration. A program has at most one loop, with
-no instructions after its final `LOOP_END` or `END_PROGRAM`.
+| Opcode | Semantic operands | Behavior |
+| --- | --- | --- |
+| `op_write` | Common register operands, `value` | Write one register. |
+| `op_read` | Common register operands, `result_id` | Read one register and publish the result tuple. |
+| `op_verify` | Common register operands, `value`, `mask` | Read once and require a masked match. |
+| `op_delay` | `delay_ms` | Wait for the duration. Zero advances at dispatch. |
+| `op_wait_until` | Common register operands, `value`, `mask`, `poll_ms`, `timeout_ms` | Read immediately and poll for a masked match. |
+| `op_config_done` | None | Latch configuration success. Supply exactly one marker. |
+| `op_loop_begin` | None | Start the periodic pass after the configuration marker. |
+| `op_loop_end` | `loop_ms` | Repeat the nonempty register-instruction body. Ends a periodic program. |
+| `op_end_program` | None | Latch finite-program success and stop. Ends a finite program. |
+
+Use ordinary unshifted 7-bit device addresses from `0x08` through `0x77`.
+Resolve the address and data widths explicitly from the device's register
+protocol. A numerically small address or value can still require a 16-bit
+wire representation. Resolve byte order explicitly and independently for
+each 16-bit quantity. Byte order has no wire effect on 8-bit fields. I2C
+bits within each byte travel MSB first.
+
+The constructor defaults remain available for handwritten VHDL. Omitting
+operands selects register zero, value zero, 8-bit address and data widths,
+and MSB-first order wherever those defaults apply. Check these choices
+against the device protocol before relying on them.
+
+Width-8 addresses, written or expected values, and masks must have zero
+upper bytes. Compare masks must be nonzero. Poll intervals, timeouts, and
+loop intervals must be positive. Execution ignores unused operands.
+A stricter external generator should reject unexpected fields for the
+selected opcode. Program assertions check the used operands and structure
+at elaboration. A program has at most one loop, with no instructions after
+its final `LOOP_END` or `END_PROGRAM`.
 
 A write issues START with the device's write address, then register-address
 and data bytes, then STOP. For example, a 16-bit MSB-first write of `0x1234`
@@ -622,12 +641,15 @@ wait before touching a device after reset.
 
 WAIT_UNTIL measures the deadline from presentation of its first START
 command. It counts controller stalls, byte transfers, and polling delays.
-A retry waits the programmed interval from the final response of the previous
-unsuccessful read. A match succeeds if that final response is consumed strictly
-before the deadline. The deadline wins a tie with completion or the next
-retry. If a transaction was already presented, the sequencer preserves the
-handshake and completes the transaction, then reports a timeout even for a
-late match. A bus error during that transaction takes precedence.
+The retry interval starts when the sequencer consumes the previous
+unsuccessful read's final response. The next START command is presented on
+the due clock if it is strictly before the deadline. The deadline wins a tie
+with a retry. A matching final response consumed one clock before the
+deadline succeeds, even if comparison dispatch occurs at the deadline.
+A matching final response consumed on or after the deadline times out.
+An already presented transaction follows the normal command and response
+handshakes through completion before the sequencer reports a timeout.
+A bus error during that transaction takes precedence.
 
 **The polling deadline cannot bound an outstanding I2C transaction.**
 The controller supports indefinite bus-availability waits and clock
