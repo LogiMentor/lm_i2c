@@ -2,8 +2,8 @@
 
 [![ci](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml/badge.svg)](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml)
 
-Dependency-free I2C master/controller and target cores written in portable
-VHDL.
+Dependency-free I2C controller, target, and autonomous register sequencer
+written in portable VHDL.
 
 v0.1.0 is the first public release of the controller and target cores. This is
 open-source RTL with extensive automated verification, not a certified I2C
@@ -41,6 +41,8 @@ repository.
 - multi-controller arbitration-loss detection without an automatic STOP
 - conservative 300 ns SCL-fall-to-SDA-change hold
 - active-high drive-low outputs for portable open-drain integration
+- autonomous multi-device configuration, masked verification, and periodic
+  monitoring from a static VHDL program
 - resolved-bus passive timing monitor and Bash/PowerShell regressions
 
 The core has no clock-stretch timeout and does not implement automatic retry or
@@ -55,6 +57,7 @@ stuck-bus recovery.
 - [Target public interface](#target-public-interface)
 - [Transfer examples](#transfer-examples)
 - [Target application examples](#target-application-examples)
+- [Autonomous I2C sequencer](#autonomous-i2c-sequencer)
 - [Timing and achieved frequency](#timing-and-achieved-frequency)
 - [Limitations](#limitations)
 - [Verification](#verification)
@@ -81,6 +84,8 @@ stuck-bus recovery.
    controller-read bytes through the TX ready/valid stream. See the
    [target interface](#target-public-interface) and
    [target application examples](#target-application-examples).
+6. For autonomous configuration and monitoring, add the sequencer package,
+   entity, and your program. See [Autonomous I2C sequencer](#autonomous-i2c-sequencer).
 
 ## Repository layout
 
@@ -88,12 +93,18 @@ stuck-bus recovery.
 | --- | --- |
 | `src/lm_i2c_master.vhd` | Synthesizable controller RTL |
 | `src/lm_i2c_target.vhd` | Synthesizable target RTL |
+| `src/lm_i2c_seq_pkg.vhd` | Sequencer instruction and diagnostic types |
+| `src/lm_i2c_sequencer.vhd` | Synthesizable program execution engine |
+| `examples/sequencer/` | Static configuration program and sequencer/controller top level |
 | `sim/tb_lm_i2c_master.vhd` | Resolved-bus functional and timing regression |
 | `sim/tb_lm_i2c_master_reset.vhd` | Reset-abort phase regression |
 | `sim/tb_lm_i2c_master_invalid.vhd` | Expected-failure generic checks |
 | `sim/tb_lm_i2c_target.vhd` | Target functional, timing, and controller integration regression |
 | `sim/tb_lm_i2c_target_reset.vhd` | Target reset-abort phase regression |
 | `sim/tb_lm_i2c_target_invalid.vhd` | Target expected-failure generic checks |
+| `sim/tb_lm_i2c_sequencer.vhd` | Sequencer command, timing, fault, and reset regression |
+| `sim/tb_lm_i2c_seq_bus.vhd`, `sim/i2c_seq_register_model.vhd` | Two-device resolved-bus integration and simulation-only register model |
+| `sim/tb_lm_i2c_seq_invalid.vhd`, `sim/tb_lm_i2c_seq_timer.vhd` | Static program validation and timer quantization |
 | `sim/run_ghdl.sh` | Bash regression entry point |
 | `sim/run_ghdl.ps1` | Native PowerShell regression entry point |
 | `tools/check_repo_hygiene.sh` | Bash repository policy checker |
@@ -501,6 +512,228 @@ register-style transfer is built from a write address and application-defined
 index, repeated START with `0xA5`, then one or more read commands. The target
 core itself does not store or increment the index.
 
+## Autonomous I2C sequencer
+
+Use `lm_i2c_sequencer` to initialize external devices, poll status bits, and
+publish periodic register reads from a static program. The sequencer issues
+byte commands to one `lm_i2c_master`. The controller owns all bus timing,
+START/STOP generation, arbitration, and clock stretching. Give the
+sequencer exclusive use of the controller while `busy_o` is high, including
+between transactions. Set `bus_assume_free_i` on the controller according to
+the [bus-free policy](#ownership-and-bus-free-behavior).
+
+Analyze `src/lm_i2c_seq_pkg.vhd` before `src/lm_i2c_sequencer.vhd` and your
+program package. For the complete example, also analyze
+`src/lm_i2c_master.vhd` and `examples/sequencer/example_program_pkg.vhd`
+before `examples/sequencer/example_sequencer.vhd`. The example exposes the
+controller's open-drain drive enables and resolved pad inputs. GHDL analyzes
+and synthesizes the concrete example using VHDL-93.
+
+### Sequencer generics and ports
+
+Set `g_clk_freq_hz` to the positive system-clock frequency in hertz
+(up to 2,147,483,647), and `g_program : t_i2c_program` to the constant
+program. Both generics are required. The sequencer starts automatically
+after synchronous reset release.
+
+| Port(s) | Direction | Type and contract |
+| --- | --- | --- |
+| `clk_i`, `rst_n_i` | in | `std_logic`. Clock and active-low synchronous reset shared with the controller. |
+| `cmd_valid_o`, `cmd_start_o`, `cmd_stop_o`, `cmd_stop_only_o`, `cmd_read_o`, `cmd_nack_o` | out | `std_logic`. Connect to the corresponding controller `cmd_*_i` ports. |
+| `cmd_data_o` | out | `std_logic_vector(7 downto 0)`. Controller transmit byte. |
+| `cmd_ready_i` | in | `std_logic`. Connect to controller `cmd_ready_o`. |
+| `rsp_valid_i`, `rsp_nack_i`, `rsp_arb_lost_i`, `rsp_cmd_error_i` | in | `std_logic`. Connect to the corresponding controller `rsp_*_o` ports. |
+| `rsp_data_i` | in | `std_logic_vector(7 downto 0)`. Controller received byte. |
+| `rsp_ready_o` | out | `std_logic`. Connect to controller `rsp_ready_i`. |
+| `busy_o` | out | `std_logic`. High during execution, controller handshakes, recovery, delays, periodic intervals, and result backpressure. Low in reset, at finite completion, and at terminal error. |
+| `delay_wait_o` | out | `std_logic`. Informational only. High during explicit timer-wait states for delays, polling intervals, and periodic intervals. It excludes the `WAIT_UNTIL` comparison/dispatch cycle, so a polling interval that rounds to one system-clock cycle may leave it low. Exact elapsed polling time requires a separate measurement. |
+| `cfg_done_o` | out | `std_logic`. High from `CONFIG_DONE` until reset, including during monitoring and after any later error. |
+| `done_o`, `error_o` | out | `std_logic`. Mutually exclusive sticky finite-program success and terminal failure flags. |
+| `error_code_o`, `error_cleanup_o` | out | `t_i2c_seq_error`. Primary and secondary failure codes, valid when `error_o` is high. |
+| `error_pc_o` | out | `t_i2c_pc`. Zero-based failing instruction index, valid when `error_o` is high. |
+| `error_expected_o`, `error_observed_o` | out | `t_i2c_word`. Full words for compare failures, zero for other errors. |
+| `result_valid_o`, `result_ready_i` | out, in | `std_logic`. A rising edge with both high consumes one result. |
+| `result_id_o` | out | `t_i2c_result_id`. Opaque application-defined metadata. IDs may repeat. |
+| `result_dev_o` | out | `std_logic_vector(6 downto 0)`. Unshifted device address. |
+| `result_reg_o`, `result_data_o` | out | `t_i2c_word`. Register address and value. Eight-bit quantities are zero-extended. |
+
+Commands are held stable until accepted. The sequencer waits for exactly one
+response per command before presenting another. A READ publishes its result
+after receipt of the final byte response and physical STOP. It keeps every
+field stable with VALID high until the application accepts it. The sequencer
+holds the current instruction and leaves the bus released while the result is
+pending. VERIFY and WAIT_UNTIL consume values internally.
+
+The result tuple is `result_id_o`, `result_dev_o`, `result_reg_o`, and
+`result_data_o`. Two READ instructions may use the same `result_id`, including
+reads of different devices or registers. An application can require unique IDs
+for its own use.
+
+### Static program format
+
+`t_i2c_program` is an unconstrained array of `t_i2c_instruction` records.
+Supply 2 to 256 instructions with ascending indices starting at zero.
+The record or the named-argument `f_instruction` constructor expresses the
+same format intended for a future deterministic JSON-to-VHDL generator.
+
+| Field | Type or range | Default in `f_instruction` |
+| --- | --- | --- |
+| `opcode` | `t_i2c_opcode`, see instruction table | Required |
+| `device` | `t_i2c_device` (0..127), with 0x08..0x77 allowed for register operations | 0 |
+| `reg_addr`, `value`, `mask` | `t_i2c_word` (`std_logic_vector(15 downto 0)`), binary bits | `x"0000"` |
+| `addr_width`, `data_width` | `t_i2c_width` (`width_8`, `width_16`) | `width_8` |
+| `addr_order`, `data_order` | `t_i2c_byte_order` (`msb_first`, `lsb_first`) | `msb_first` |
+| `delay_ms`, `poll_ms`, `timeout_ms`, `loop_ms` | `t_i2c_ms` (0..65,535 milliseconds) | 0 |
+| `result_id` | `t_i2c_result_id` (0..255) | 0 |
+
+The common register operands are `device`, `reg_addr`, `addr_width`,
+`data_width`, `addr_order`, and `data_order`.
+
+| Opcode | Semantic operands | Behavior |
+| --- | --- | --- |
+| `op_write` | Common register operands, `value` | Write one register. |
+| `op_read` | Common register operands, `result_id` | Read one register and publish the result tuple. |
+| `op_verify` | Common register operands, `value`, `mask` | Read once and require a masked match. |
+| `op_delay` | `delay_ms` | Wait for the duration. Zero advances at dispatch. |
+| `op_wait_until` | Common register operands, `value`, `mask`, `poll_ms`, `timeout_ms` | Read immediately and poll for a masked match. |
+| `op_config_done` | None | Latch configuration success. Supply exactly one marker. |
+| `op_loop_begin` | None | Start the periodic pass after the configuration marker. |
+| `op_loop_end` | `loop_ms` | Repeat the nonempty register-instruction body. Ends a periodic program. |
+| `op_end_program` | None | Latch finite-program success and stop. Ends a finite program. |
+
+Use ordinary unshifted 7-bit device addresses from `0x08` through `0x77`.
+Resolve the address and data widths explicitly from the device's register
+protocol. A numerically small address or value can still require a 16-bit
+wire representation. Resolve byte order explicitly and independently for
+each 16-bit quantity. Byte order has no wire effect on 8-bit fields. I2C
+bits within each byte travel MSB first.
+
+The constructor defaults remain available for handwritten VHDL. Omitting
+operands selects register zero, value zero, 8-bit address and data widths,
+and MSB-first order wherever those defaults apply. Check these choices
+against the device protocol before relying on them.
+
+Width-8 addresses, written or expected values, and masks must have zero
+upper bytes. Compare masks must be nonzero. Poll intervals, timeouts, and
+loop intervals must be positive. Execution ignores unused operands.
+A stricter external generator should reject unexpected fields for the
+selected opcode. Program assertions check the used operands and structure
+at elaboration. A program has at most one loop, with no instructions after
+its final `LOOP_END` or `END_PROGRAM`.
+
+A write issues START with the device's write address, then register-address
+and data bytes, then STOP. For example, a 16-bit MSB-first write of `0x1234`
+to 8-bit register `0x05` of device `0x48` transmits `90 05 12 34`.
+A combined read issues START with the write address, register-address bytes,
+and repeated START with the read address. The controller ACKs the first data
+byte of a 16-bit read and NACKs the final byte before STOP. An 8-bit read
+NACKs its only data byte. Every register operation uses a separate
+transaction. Verification compares `(received and mask) = (value and mask)`.
+
+### Timing, completion, and reset
+
+The sequencer precomputes each duration as
+`ceil(g_clk_freq_hz * milliseconds / 1000)` using unsigned arithmetic.
+Saturating countdowns run in the system-clock domain. The programmed duration
+rounds up by less than one clock period. Instruction dispatch and handshake
+latencies add time at instruction boundaries. Put a DELAY at index zero to
+wait before touching a device after reset.
+
+WAIT_UNTIL measures the deadline from presentation of its first START
+command. It counts controller stalls, byte transfers, and polling delays.
+The retry interval starts when the sequencer consumes the previous
+unsuccessful read's final response. The next START command is presented on
+the due clock if it is strictly before the deadline. The deadline wins a tie
+with a retry. A matching final response consumed one clock before the
+deadline succeeds, even if comparison dispatch occurs at the deadline.
+A matching final response consumed on or after the deadline times out.
+An already presented transaction follows the normal command and response
+handshakes through completion before the sequencer reports a timeout.
+A bus error during that transaction takes precedence.
+
+**The polling deadline cannot bound an outstanding I2C transaction.**
+The controller supports indefinite bus-availability waits and clock
+stretching. If it never responds, the sequencer cannot produce a terminal
+timeout. Reset both cores together if the application needs to abort.
+
+The first periodic pass begins immediately at LOOP_BEGIN. Subsequent
+passes are scheduled start-to-start from the preceding pass's beginning,
+including time spent on bus transactions and result backpressure.
+If the pass overruns, its successor starts as soon as the current pass
+finishes and establishes a new timing reference. The sequencer never
+queues overlapping or missed passes. A periodic program stays busy until
+reset or failure.
+
+Reset the sequencer and its connected controller together. The clock edge
+sampling reset cancels any current command and clears status, diagnostics,
+the result handshake, read data, and timers. Execution resumes from
+instruction zero after release. Reset releases the local bus drivers
+without guaranteeing a legal physical STOP. The controller's usual
+bus-free qualification applies after reset.
+
+### Sequencer errors
+
+| Code | Terminal cause |
+| --- | --- |
+| `err_none` | Reset value and indication of no secondary cleanup error. |
+| `err_address_nack` | NACK on the device write or read address. |
+| `err_register_nack` | NACK on a register-address byte. |
+| `err_data_nack` | NACK on a register-data write byte. |
+| `err_arb_lost` | Arbitration lost. The sequencer issues no STOP. |
+| `err_master_command` | Unexpected command or ownership failure. The sequencer issues no further commands. |
+| `err_verify` | Masked comparison failed. |
+| `err_poll_timeout` | No in-time masked match. Observed data is from the last completed read. |
+
+NACK ends the register operation. If the NACKed command left the controller
+owning the bus, the sequencer issues STOP-only and consumes its response
+before entering terminal error. A NACK on a byte command that appended STOP
+needs no cleanup. A cleanup arbitration loss or command error is exposed
+through `error_cleanup_o` while the primary NACK code and PC are preserved.
+All terminal diagnostics stay stable until reset. Bus errors, compare
+failures, and timeouts never advance the program. The sequencer supports
+conventional register transactions and a single periodic loop. Runtime
+program loading, automatic retry, burst transfers, and command arbitration
+are outside its scope.
+
+### Complete example program
+
+The fictional devices below illustrate startup delay, writes with readback,
+PLL-lock polling on a second address, and one-second monitoring. Connect
+the result handshake to your application and identify the three reads by ID.
+The same constant is compiled and synthesized in the example top.
+
+```vhdl
+library ieee;
+use ieee.std_logic_1164.all;
+
+use work.lm_i2c_seq_pkg.all;
+
+package example_program_pkg is
+  constant C_EXAMPLE_PROGRAM : t_i2c_program := (
+    f_instruction(opcode => op_delay, delay_ms => 100),
+    f_instruction(opcode => op_write, device => 16#48#, reg_addr => x"0005",
+                  data_width => width_16, value => x"1234"),
+    f_instruction(opcode => op_verify, device => 16#48#, reg_addr => x"0005",
+                  data_width => width_16, value => x"1234", mask => x"FFFF"),
+    f_instruction(opcode => op_write, device => 16#48#, reg_addr => x"0006",
+                  data_width => width_16, value => x"3456"),
+    f_instruction(opcode => op_verify, device => 16#48#, reg_addr => x"0006",
+                  data_width => width_16, value => x"3456", mask => x"FFFF"),
+    f_instruction(opcode => op_wait_until, device => 16#68#, reg_addr => x"0010",
+                  value => x"0001", mask => x"0001", poll_ms => 10, timeout_ms => 500),
+    f_instruction(opcode => op_config_done),
+    f_instruction(opcode => op_loop_begin),
+    f_instruction(opcode => op_read, device => 16#48#, reg_addr => x"0003",
+                  data_width => width_16, result_id => 0),
+    f_instruction(opcode => op_read, device => 16#48#, reg_addr => x"0004",
+                  data_width => width_16, result_id => 1),
+    f_instruction(opcode => op_read, device => 16#48#, reg_addr => x"0005",
+                  data_width => width_16, result_id => 2),
+    f_instruction(opcode => op_loop_end, loop_ms => 1000)
+  );
+end package example_program_pkg;
+```
+
 ## Timing and achieved frequency
 
 All published minimum times are converted to system-clock cycles with ceiling
@@ -573,7 +806,8 @@ bash sim/run_ghdl.sh
 
 Both runners:
 
-- analyze and synthesize both RTL entities as VHDL-93;
+- analyze the RTL and example as VHDL-93 and synthesize the controller,
+  target, and concrete sequencer example as VHDL-93;
 - run 10 MHz with 50, 100, 137, 200, 333, and 400 kHz requests, plus
   12 MHz/100 kHz and 50 MHz/400 kHz for the controller;
 - run the target at 10 MHz with configured/actual 50, 100, 137, 200, 333, and
@@ -583,8 +817,14 @@ Both runners:
 - run slower actual buses at 50 kHz and 10 kHz under a configured 400 kHz
   maximum, and at 25 kHz under a configured 100 kHz maximum;
 - run reset injection through every major controller and target bus phase;
-- verify unsupported generic failures for their intended assertions;
-- require unique functional and per-reset success markers for both entities;
+- execute the sequencer against independent byte-command expectations and
+  on a resolved bus with a real controller and two real targets;
+- exercise sequencer reset, polling deadlines, results under backpressure,
+  terminal errors, and periodic timing including overruns;
+- measure sequencer delay quantization at 10, 50, 100, and 12.345679 MHz;
+- verify unsupported generic settings and malformed sequencer programs
+  fail their intended assertions;
+- require one success marker per successful test;
 - reject a zero-exit truncated simulation that did not reach its marker;
 - remove temporary work on success and failure.
 

@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
   [string]$Ghdl = "ghdl",
-  [string]$StopTime = "100ms"
+  [string]$StopTime = "200ms"
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,13 +138,27 @@ try {
   $masterMarker = "lm_i2c_master self-check passed"
   $targetMarker = "lm_i2c_target functional self-check passed"
 
-  Invoke-Ghdl @(
+  $sequencerRtl = @(
+    (Join-Path $repoRoot "src/lm_i2c_seq_pkg.vhd")
+    (Join-Path $repoRoot "src/lm_i2c_sequencer.vhd")
+    (Join-Path $repoRoot "examples/sequencer/example_program_pkg.vhd")
+    (Join-Path $repoRoot "examples/sequencer/example_sequencer.vhd")
+  )
+  $sequencerTests = @(
+    (Join-Path $PSScriptRoot "i2c_seq_register_model.vhd")
+    (Join-Path $PSScriptRoot "tb_lm_i2c_sequencer.vhd")
+    (Join-Path $PSScriptRoot "tb_lm_i2c_seq_bus.vhd")
+    (Join-Path $PSScriptRoot "tb_lm_i2c_seq_invalid.vhd")
+    (Join-Path $PSScriptRoot "tb_lm_i2c_seq_timer.vhd")
+  )
+
+  Invoke-Ghdl (@(
     "-a",
     "--std=93",
     "--workdir=$rtlWork",
     $masterRtl,
     $targetRtl
-  )
+  ) + $sequencerRtl)
   $masterSynthesisResult = Invoke-GhdlCapture -Arguments @(
     "--synth",
     "--std=93",
@@ -181,7 +195,20 @@ try {
     exit $targetSynthesisResult.ExitCode
   }
 
-  Invoke-Ghdl @(
+  $sequencerSynthesisResult = Invoke-GhdlCapture -Arguments @(
+    "--synth", "--std=93", "--workdir=$rtlWork", "example_sequencer"
+  )
+  [IO.File]::WriteAllText(
+    (Join-Path $workRoot "sequencer-synthesis.txt"),
+    ($sequencerSynthesisResult.Output | Out-String),
+    $utf8NoBom
+  )
+  if ($sequencerSynthesisResult.ExitCode -ne 0) {
+    $sequencerSynthesisResult.Output | ForEach-Object { Write-Host $_ }
+    exit $sequencerSynthesisResult.ExitCode
+  }
+
+  Invoke-Ghdl (@(
     "-a",
     "--std=08",
     "--workdir=$simWork",
@@ -193,7 +220,7 @@ try {
     $targetTb,
     $targetResetTb,
     $targetInvalidTb
-  )
+  ) + $sequencerRtl + $sequencerTests)
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_master")
   Invoke-Ghdl @(
     "-e",
@@ -220,6 +247,16 @@ try {
     "--workdir=$simWork",
     "tb_lm_i2c_target_invalid"
   )
+
+  $sequencerTops = @(
+    "tb_lm_i2c_sequencer"
+    "tb_lm_i2c_seq_bus"
+    "tb_lm_i2c_seq_invalid"
+    "tb_lm_i2c_seq_timer"
+  )
+  foreach ($top in $sequencerTops) {
+    Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", $top)
+  }
 
   $testCases = @(
     @{ Clock = 10000000; Bus = 50000 },
@@ -461,10 +498,86 @@ try {
       "--assert-level=error"
     )
 
-  Write-Host (
-    "All I2C controller and target regressions, VHDL-93 analysis, " +
-      "and synthesis checks passed."
+  foreach ($seqCase in ((0..18) + (20..40))) {
+    Write-Host "Running sequencer command case $seqCase"
+    Invoke-GhdlWithMarker `
+      -Marker "lm_i2c_sequencer command self-check passed" `
+      -OutputFile (Join-Path $workRoot "seq-command-$seqCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$simWork", "tb_lm_i2c_sequencer",
+        "-gg_case=$seqCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  foreach ($busCase in 0..6) {
+    Write-Host "Running sequencer bus case $busCase"
+    Invoke-GhdlWithMarker `
+      -Marker "lm_i2c_sequencer bus self-check passed" `
+      -OutputFile (Join-Path $workRoot "seq-bus-$busCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$simWork", "tb_lm_i2c_seq_bus",
+        "-gg_case=$busCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  $timerCases = @(
+    @{ Clock = 10000000; Delay = 3 },
+    @{ Clock = 50000000; Delay = 3 },
+    @{ Clock = 100000000; Delay = 3 },
+    @{ Clock = 12345679; Delay = 3 },
+    @{ Clock = 10000000; Delay = 100 }
   )
+  foreach ($timer in $timerCases) {
+    Invoke-GhdlWithMarker `
+      -Marker "lm_i2c_sequencer timer self-check passed" `
+      -OutputFile (Join-Path $workRoot "seq-timer-$($timer.Clock)-$($timer.Delay).txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$simWork", "tb_lm_i2c_seq_timer",
+        "-gg_clock_hz=$($timer.Clock)", "-gg_delay_ms=$($timer.Delay)",
+        "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  $seqInvalidMessages = @(
+    "sequencer program is empty"
+    "sequencer program must have ascending indices"
+    "sequencer program must have ascending indices"
+    "sequencer program must have ascending indices"
+    "sequencer requires an ordinary 7-bit device address"
+    "sequencer requires an ordinary 7-bit device address"
+    "sequencer register address does not fit its width"
+    "sequencer value does not fit its width"
+    "sequencer value does not fit its width"
+    "sequencer mask must be nonzero and fit its width"
+    "sequencer mask must be nonzero and fit its width"
+    "sequencer poll interval and timeout must be positive"
+    "sequencer poll interval and timeout must be positive"
+    "sequencer LOOP_END requires LOOP_BEGIN"
+    "sequencer nested LOOP_BEGIN"
+    "sequencer instruction after terminal opcode"
+    "sequencer instruction after terminal opcode"
+    "sequencer program requires CONFIG_DONE"
+    "sequencer has more than one CONFIG_DONE"
+    "sequencer LOOP_BEGIN must follow CONFIG_DONE"
+    "sequencer program must end with END_PROGRAM or LOOP_END"
+    "sequencer periodic program must end with LOOP_END"
+    "sequencer loop interval must be positive"
+    "sequencer monitoring body is empty"
+    "sequencer monitoring body requires register instructions"
+    "sequencer value does not fit its width"
+  )
+  for ($invalidCase = 0; $invalidCase -lt $seqInvalidMessages.Count; $invalidCase++) {
+    Write-Host "Running sequencer invalid-program case $invalidCase"
+    Invoke-GhdlExpectedFailure `
+      -Expected $seqInvalidMessages[$invalidCase] `
+      -OutputFile (Join-Path $workRoot "seq-invalid-$invalidCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$simWork", "tb_lm_i2c_seq_invalid",
+        "-gg_case=$invalidCase", "--assert-level=error"
+      )
+  }
+
+  Write-Host "All I2C regressions, VHDL-93 analysis, and synthesis checks passed."
 }
 finally {
   if ($locationPushed) {
