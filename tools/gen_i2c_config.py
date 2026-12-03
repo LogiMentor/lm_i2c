@@ -32,10 +32,22 @@ VHDL_KEYWORDS = frozenset("""
     to transport type unaffected units until use variable wait when while with
     xnor xor
 """.split())
-PROJECT_NAMES = frozenset("""
+# Design units in this repository. A generated package must not replace any of them.
+PROJECT_UNITS = frozenset("""
     lm_i2c_master lm_i2c_target lm_i2c_sequencer lm_i2c_seq_pkg
-    example_sequencer example_program_pkg
+    example_sequencer example_program_pkg generated_config_top i2c_seq_register_model
+    tb_lm_i2c_generated tb_lm_i2c_master tb_lm_i2c_master_invalid tb_lm_i2c_master_reset
+    tb_lm_i2c_seq_bus tb_lm_i2c_seq_invalid tb_lm_i2c_seq_timer tb_lm_i2c_sequencer
+    tb_lm_i2c_target tb_lm_i2c_target_invalid tb_lm_i2c_target_reset
 """.split())
+PROTOCOL = "i2c"
+RENAMED_PROFILE_FIELDS = {
+    "address_byte_order": "register_address_byte_order",
+    "data_byte_order": "register_data_byte_order",
+}
+# Stable inspection labels for instructions that have no JSON operation.
+SOURCE_CONFIG_DONE = "(end of configuration)"
+SOURCE_END_PROGRAM = "(end of program)"
 
 
 class ConfigError(Exception):
@@ -219,12 +231,15 @@ class Instruction:
     timeout_ms: int = 0
     result_id: int = 0
     loop_ms: int = 0
-    device_name: str | None = None  # Inspection metadata.
+    # Inspection metadata. The VHDL emitter ignores both fields.
+    device_name: str | None = None
+    source: str = ""
 
 
 @dataclass(frozen=True)
 class Program:
     schema_version: int
+    protocol: str
     name: str
     device_count: int
     instructions: tuple[Instruction, ...]
@@ -244,7 +259,7 @@ def resolve_format(profile: dict[str, object], path: str, kind: str) -> tuple[Wi
     bits = integer_at(profile[width_field], width_path)
     if bits not in (8, 16):
         raise ConfigError("semantic error", width_path, "expected 8 or 16")
-    order_field = f"{kind}_byte_order"
+    order_field = f"register_{kind}_byte_order"
     order_path = f"{path}.{order_field}"
     if bits == 16 and order_field not in profile:
         raise ConfigError("structural error", order_path, "required for a 16-bit field")
@@ -260,9 +275,12 @@ def resolve_devices(profiles: object) -> dict[str, DeviceProfile]:
         path = field_path("devices", name)
         string_at(name, path)
         profile = object_at(value, path)
+        for old, new in RENAMED_PROFILE_FIELDS.items():
+            if old in profile:
+                raise ConfigError("structural error", field_path(path, old), f"field was renamed to {new}")
         require_fields(
             profile, path, ("address", "register_address_bits", "register_data_bits"),
-            ("address_byte_order", "data_byte_order"),
+            ("register_address_byte_order", "register_data_byte_order"),
         )
         address = unsigned(profile["address"], f"{path}.address")
         if not 0x08 <= address <= 0x77:
@@ -314,7 +332,7 @@ def expand_operation(
         if monitoring:
             raise ConfigError("semantic error", f"{path}.op", "delay is not supported in monitoring")
         delay = bounded_int(operation["delay_ms"], f"{path}.delay_ms", 0, MAX_MS)
-        return (Instruction(opcode, delay_ms=delay),)
+        return (Instruction(opcode, delay_ms=delay, source=path),)
 
     device_name = string_at(operation["device"], f"{path}.device")
     if device_name not in devices:
@@ -324,7 +342,7 @@ def expand_operation(
     instruction = Instruction(
         opcode, device=profile.address, reg_addr=register, addr_width=profile.addr_width,
         data_width=profile.data_width, addr_order=profile.addr_order, data_order=profile.data_order,
-        device_name=device_name,
+        device_name=device_name, source=path,
     )
     if opcode is Opcode.op_read:
         result_id = bounded_int(operation["id"], f"{path}.id", 0, 255)
@@ -341,7 +359,7 @@ def expand_operation(
             verify_object = object_at(verify, f"{path}.verify")
             require_fields(verify_object, f"{path}.verify", ("mask",))
             mask = comparison_mask(verify_object["mask"], f"{path}.verify.mask", profile.data_width)
-        return written, replace(written, opcode=Opcode.op_verify, mask=mask)
+        return written, replace(written, opcode=Opcode.op_verify, mask=mask, source=f"{path}.verify")
 
     expected = word(operation["expected"], f"{path}.expected", profile.data_width, "data")
     mask = comparison_mask(operation["mask"], f"{path}.mask", profile.data_width)
@@ -365,25 +383,33 @@ def expand_operations(
 
 def normalize(value: object) -> Program:
     root = object_at(value, "$")
-    require_fields(root, "$", ("schema_version", "name", "devices", "configuration"),
+    require_fields(root, "$", ("schema_version", "protocol", "name", "devices", "configuration"),
                    ("startup_delay_ms", "monitoring"))
     version = integer_at(root["schema_version"], "schema_version")
     if version != 1:
         raise ConfigError("semantic error", "schema_version", "unsupported version, expected 1")
+    protocol = string_at(root["protocol"], "protocol")
+    if protocol != PROTOCOL:
+        raise ConfigError("semantic error", "protocol",
+                          f"unsupported protocol {ascii(protocol)}, this generator accepts only 'i2c'")
     name = string_at(root["name"], "name")
-    if not BASIC_NAME.fullmatch(name) or name in VHDL_KEYWORDS:
+    if not BASIC_NAME.fullmatch(name):
         raise ConfigError("semantic error", "name", "expected a lowercase VHDL-93 basic identifier")
-    if name in PROJECT_NAMES or f"{name}_pkg" in PROJECT_NAMES:
-        raise ConfigError("semantic error", "name", "name collides with an existing project design unit")
+    # Only the emitted package identifier appears in VHDL, so check that identifier.
+    package = f"{name}_pkg"
+    if package in VHDL_KEYWORDS:
+        raise ConfigError("semantic error", "name", f"generated package name {package} is a VHDL reserved word")
+    if package in PROJECT_UNITS:
+        raise ConfigError("semantic error", "name", f"generated package {package} collides with a project design unit")
 
     devices = resolve_devices(root["devices"])
     startup = bounded_int(root.get("startup_delay_ms", 0), "startup_delay_ms", 0, MAX_MS)
     configuration = array_at(root["configuration"], "configuration")
     instructions = []
     if startup > 0:
-        instructions.append(Instruction(Opcode.op_delay, delay_ms=startup))
+        instructions.append(Instruction(Opcode.op_delay, delay_ms=startup, source="startup_delay_ms"))
     instructions.extend(expand_operations(configuration, "configuration", devices))
-    instructions.append(Instruction(Opcode.op_config_done))
+    instructions.append(Instruction(Opcode.op_config_done, source=SOURCE_CONFIG_DONE))
     monitoring_operations = []
     if "monitoring" in root:
         monitoring = object_at(root["monitoring"], "monitoring")
@@ -392,11 +418,11 @@ def normalize(value: object) -> Program:
         monitoring_operations = array_at(monitoring["operations"], "monitoring.operations")
         if not monitoring_operations:
             raise ConfigError("semantic error", "monitoring.operations", "expected at least one operation")
-        instructions.append(Instruction(Opcode.op_loop_begin))
+        instructions.append(Instruction(Opcode.op_loop_begin, source="monitoring"))
         instructions.extend(expand_operations(monitoring_operations, "monitoring.operations", devices, monitoring=True))
-        instructions.append(Instruction(Opcode.op_loop_end, loop_ms=interval))
+        instructions.append(Instruction(Opcode.op_loop_end, loop_ms=interval, source="monitoring.interval_ms"))
     else:
-        instructions.append(Instruction(Opcode.op_end_program))
+        instructions.append(Instruction(Opcode.op_end_program, source=SOURCE_END_PROGRAM))
 
     count = len(instructions)
     if count > MAX_INSTRUCTIONS:
@@ -408,7 +434,7 @@ def normalize(value: object) -> Program:
             f"({operations} operations, {automatic_verifies} automatic verifies, "
             f"{int(bool(startup))} startup delay, {structural} structural instructions)",
         )
-    return Program(version, name, len(devices), tuple(instructions))
+    return Program(version, protocol, name, len(devices), tuple(instructions))
 
 
 VHDL_OPERANDS = {
@@ -492,10 +518,11 @@ def inspect_instruction(instruction: Instruction) -> str:
 
 
 def inspect_program(program: Program) -> str:
-    return "\n".join(
-        f"PC {pc:3}  {inspect_instruction(instruction)}"
+    width = max(len("SOURCE"), *(len(instruction.source) for instruction in program.instructions))
+    return "\n".join([f"{'PC':>3}  {'SOURCE':<{width}}  INSTRUCTION", *(
+        f"{pc:3}  {instruction.source:<{width}}  {inspect_instruction(instruction)}"
         for pc, instruction in enumerate(program.instructions)
-    )
+    )])
 
 
 @dataclass(frozen=True)
@@ -671,8 +698,10 @@ def main() -> int:
         program = load_program(args.input)
         if args.command == "validate":
             mode = "periodic" if program.periodic else "finite"
-            print(f"Valid schema v{program.schema_version} program {program.name} ({program.package_name}), "
-                  f"{program.device_count} devices, {len(program.instructions)} instructions, {mode}")
+            print(f"Valid schema v{program.schema_version} {program.protocol.upper()} program "
+                  f"{program.name} ({program.package_name}), "
+                  f"{program.device_count} device{'' if program.device_count == 1 else 's'}, "
+                  f"{len(program.instructions)} instructions, {mode}")
         elif args.command == "inspect":
             print(inspect_program(program))
         else:

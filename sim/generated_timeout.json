@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "protocol": "i2c",
   "name": "generated_timeout",
   "devices": {
     "pll": {

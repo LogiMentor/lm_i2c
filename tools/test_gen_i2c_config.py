@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -148,11 +149,31 @@ package board_config_pkg is
 end package board_config_pkg;
 """
 
+# Literal inspection listing for the same board. PCs match the C_PROGRAM indexes above.
+INSPECT_GOLDEN = """\
+ PC  SOURCE                    INSTRUCTION
+  0  startup_delay_ms          DELAY  delay=100 ms
+  1  configuration[0]          WRITE  'adc' @ 0x48  register=0x0005 (8-bit)  data (16-bit, msb_first)  value=0x1234
+  2  configuration[0].verify   VERIFY  'adc' @ 0x48  register=0x0005 (8-bit)  data (16-bit, msb_first)  \
+expected=0x1234  mask=0xFFFF
+  3  configuration[1]          WRITE  'adc' @ 0x48  register=0x0006 (8-bit)  data (16-bit, msb_first)  value=0x3456
+  4  configuration[1].verify   VERIFY  'adc' @ 0x48  register=0x0006 (8-bit)  data (16-bit, msb_first)  \
+expected=0x3456  mask=0xFFFF
+  5  configuration[2]          WAIT_UNTIL  'pll' @ 0x68  register=0x0010 (16-bit, msb_first)  data (8-bit)  \
+expected=0x0001  mask=0x0001  poll=10 ms  timeout=500 ms
+  6  (end of configuration)    CONFIG_DONE
+  7  monitoring                LOOP_BEGIN
+  8  monitoring.operations[0]  READ  'adc' @ 0x48  register=0x0003 (8-bit)  data (16-bit, msb_first)  id=0
+  9  monitoring.operations[1]  READ  'adc' @ 0x48  register=0x0004 (8-bit)  data (16-bit, msb_first)  id=1
+ 10  monitoring.operations[2]  READ  'adc' @ 0x48  register=0x0005 (8-bit)  data (16-bit, msb_first)  id=2
+ 11  monitoring.interval_ms    LOOP_END  loop=1000 ms
+"""
+
 
 def config(*operations, **fields):
     devices = {"chip": PROFILE} if any("device" in op for op in operations) else {}
     return copy.deepcopy({
-        "schema_version": 1, "name": "sample", "devices": devices,
+        "schema_version": 1, "protocol": "i2c", "name": "sample", "devices": devices,
         "configuration": list(operations), **fields,
     })
 
@@ -200,7 +221,7 @@ class SchemaTests(Rejections):
     def test_top_level_structure(self):
         for value in (None, [], 5, "text", True):
             self.assert_rejection(normalize, value, "structural error", "$", "object")
-        for key in ("schema_version", "name", "devices", "configuration"):
+        for key in ("schema_version", "protocol", "name", "devices", "configuration"):
             value = config()
             del value[key]
             self.assert_rejection(normalize, value, "structural error", key, "required")
@@ -208,6 +229,12 @@ class SchemaTests(Rejections):
             ("schema_version", True, "integer"),
             ("schema_version", 1.0, "integer"),
             ("schema_version", "0x1", "integer"),
+            ("protocol", None, "string"),
+            ("protocol", "", "string"),
+            ("protocol", 1, "string"),
+            ("protocol", True, "string"),
+            ("protocol", ["i2c"], "string"),
+            ("protocol", {"name": "i2c"}, "string"),
             ("name", None, "string"),
             ("name", "", "string"),
             ("devices", [], "object"),
@@ -221,13 +248,19 @@ class SchemaTests(Rejections):
     def test_schema_version_and_names(self):
         for version in (0, 2, -1):
             self.assert_rejection(normalize, config(schema_version=version), "semantic error", "schema_version", "unsupported")
+        for protocol in ("spi", "SPI", "I2C", "I2c", "i2c ", " i2c", "i2c\n", "i²c", "i2c_v1", "smbus"):
+            self.assert_rejection(normalize, config(protocol=protocol), "semantic error", "protocol",
+                                  f"unsupported protocol {ascii(protocol)}, this generator accepts only 'i2c'")
         for name in ("board-A", "0board", "_board", "board_", "board__config", "Boards", "é", "abc\n",
-                     "configuration", "xnor", "unaffected"):
+                     "a b", "x; end", "pkg--", "board\x1b"):
             self.assert_rejection(normalize, config(name=name), "semantic error", "name", "VHDL-93")
-        for name in ("lm_i2c_seq", "lm_i2c_seq_pkg", "lm_i2c_master", "lm_i2c_target", "lm_i2c_sequencer",
-                     "example_program", "example_program_pkg", "example_sequencer"):
-            self.assert_rejection(normalize, config(name=name), "semantic error", "name", "collides")
-        self.assertEqual(normalize(config(name="board_2")).package_name, "board_2_pkg")
+        for name, unit in (("lm_i2c_seq", "lm_i2c_seq_pkg"), ("example_program", "example_program_pkg")):
+            self.assert_rejection(normalize, config(name=name), "semantic error", "name",
+                                  f"generated package {unit} collides with a project design unit")
+        # Reserved words and unsuffixed project units are legal bases for a *_pkg identifier.
+        for name in ("board_2", "register", "process", "signal", "file", "range", "label", "configuration",
+                     "xnor", "unaffected", "lm_i2c_master", "lm_i2c_sequencer", "lm_i2c_seq_pkg"):
+            self.assertEqual(normalize(config(name=name)).package_name, f"{name}_pkg")
 
     def test_profile_structure(self):
         for key in PROFILE:
@@ -241,18 +274,24 @@ class SchemaTests(Rejections):
             ({"chip": {**PROFILE, "extra": 0}}, "devices.chip.extra", "unexpected"),
             ({"chip": {**PROFILE, "register_data_bits": True}}, "devices.chip.register_data_bits", "integer"),
             ({"chip": {**PROFILE, "register_address_bits": "0x8"}}, "devices.chip.register_address_bits", "integer"),
-            ({"chip": {**PROFILE, "address_byte_order": None}}, "devices.chip.address_byte_order", "string"),
+            ({"chip": {**PROFILE, "register_address_byte_order": None}}, "devices.chip.register_address_byte_order", "string"),
         ):
             self.assert_rejection(normalize, config(devices=value), "structural error", path, detail)
         for kind in ("address", "data"):
             field = f"register_{kind}_bits"
-            order = f"{kind}_byte_order"
+            order = f"register_{kind}_byte_order"
             self.assert_rejection(normalize, config(devices={"chip": {**PROFILE, field: 16}}),
                                   "structural error", f"devices.chip.{order}", "required")
             self.assert_rejection(normalize, config(devices={"chip": {**PROFILE, field: 24}}),
                                   "semantic error", f"devices.chip.{field}", "8 or 16")
             self.assert_rejection(normalize, config(devices={"chip": {**PROFILE, order: "little"}}),
                                   "semantic error", f"devices.chip.{order}", "msb_first or lsb_first")
+            # Schema v1 has no aliases for the pre-release field names.
+            for bits in (8, 16):
+                self.assert_rejection(
+                    normalize, config(devices={"chip": {**PROFILE, field: bits, f"{kind}_byte_order": "msb_first"}}),
+                    "structural error", f"devices.chip.{kind}_byte_order", f"field was renamed to {order}",
+                )
 
     def test_reserved_i2c_addresses(self):
         for address in (0, 7, "0x78", 127, 128, "0x90", 255):
@@ -306,7 +345,7 @@ class SchemaTests(Rejections):
     def test_operand_widths_and_masks(self):
         for bits, too_large in ((8, "0x0100"), (16, "0x10000")):
             devices = {"chip": {**PROFILE, "register_address_bits": bits, "register_data_bits": bits,
-                                "address_byte_order": "lsb_first", "data_byte_order": "msb_first"}}
+                                "register_address_byte_order": "lsb_first", "register_data_byte_order": "msb_first"}}
             for operation, field in ((WRITE, "value"), (READ, "register"), (VERIFY, "expected"), (POLL, "mask")):
                 self.assert_rejection(normalize, config({**operation, field: too_large}, devices=devices),
                                       "semantic error", f"configuration[0].{field}", f"exceeds {bits}-bit")
@@ -360,18 +399,69 @@ class SchemaTests(Rejections):
 
 class ExpansionTests(Rejections):
     def test_minimal_finite_and_delays(self):
-        expected = (Instruction(Opcode.op_config_done), Instruction(Opcode.op_end_program))
+        expected = (Instruction(Opcode.op_config_done, source="(end of configuration)"),
+                    Instruction(Opcode.op_end_program, source="(end of program)"))
         self.assertEqual(normalize(config()).instructions, expected)
         self.assertEqual(normalize(config(startup_delay_ms=0)).instructions, expected)
         program = normalize(config(DELAY, startup_delay_ms=65535))
         self.assertFalse(program.periodic)
         self.assertEqual(program.instructions, (
-            Instruction(Opcode.op_delay, delay_ms=65535), Instruction(Opcode.op_delay), *expected,
+            Instruction(Opcode.op_delay, delay_ms=65535, source="startup_delay_ms"),
+            Instruction(Opcode.op_delay, source="configuration[0]"), *expected,
         ))
+
+    def test_finite_source_mapping(self):
+        program = normalize(config(
+            WRITE, {**WRITE, "verify": True}, VERIFY, WRITE, {**WRITE, "verify": {"mask": 1}}, DELAY, POLL, READ,
+            startup_delay_ms=5,
+        ))
+        self.assertEqual([(i.opcode.name, i.source) for i in program.instructions], [
+            ("op_delay", "startup_delay_ms"),
+            ("op_write", "configuration[0]"),
+            ("op_write", "configuration[1]"),
+            ("op_verify", "configuration[1].verify"),
+            ("op_verify", "configuration[2]"),
+            ("op_write", "configuration[3]"),
+            ("op_write", "configuration[4]"),
+            ("op_verify", "configuration[4].verify"),
+            ("op_delay", "configuration[5]"),
+            ("op_wait_until", "configuration[6]"),
+            ("op_read", "configuration[7]"),
+            ("op_config_done", "(end of configuration)"),
+            ("op_end_program", "(end of program)"),
+        ])
+        listing = inspect_program(program).splitlines()
+        self.assertEqual(listing[0], " PC  SOURCE                   INSTRUCTION")
+        self.assertEqual(len(listing), len(program.instructions) + 1)
+        for pc, (line, instruction) in enumerate(zip(listing[1:], program.instructions)):
+            self.assertEqual(line[:30], f"{pc:3}  {instruction.source:<23}  ")
+        self.assertNotIn("configuration[", emit_vhdl(program))
+
+    def test_periodic_source_mapping(self):
+        program = normalize(config(
+            WRITE, devices={"chip": PROFILE},
+            monitoring={"interval_ms": 7, "operations": [READ, {**WRITE, "verify": True}, READ, VERIFY, POLL]},
+        ))
+        self.assertEqual([(i.opcode.name, i.source) for i in program.instructions], [
+            ("op_write", "configuration[0]"),
+            ("op_config_done", "(end of configuration)"),
+            ("op_loop_begin", "monitoring"),
+            ("op_read", "monitoring.operations[0]"),
+            ("op_write", "monitoring.operations[1]"),
+            ("op_verify", "monitoring.operations[1].verify"),
+            ("op_read", "monitoring.operations[2]"),
+            ("op_verify", "monitoring.operations[3]"),
+            ("op_wait_until", "monitoring.operations[4]"),
+            ("op_loop_end", "monitoring.interval_ms"),
+        ])
+        # Provenance is inspection metadata only and never changes the emitted package.
+        unlabeled = replace(program, instructions=tuple(replace(i, source="", device_name=None)
+                                                        for i in program.instructions))
+        self.assertEqual(emit_vhdl(unlabeled), emit_vhdl(program))
 
     def test_monitoring_only_all_register_operations_and_duplicate_ids(self):
         program = normalize(config(
-            devices={"chip": PROFILE, "alias": {**PROFILE, "register_address_bits": 16, "address_byte_order": "lsb_first"}},
+            devices={"chip": PROFILE, "alias": {**PROFILE, "register_address_bits": 16, "register_address_byte_order": "lsb_first"}},
             monitoring={"interval_ms": 65535,
                         "operations": [{**WRITE, "verify": True}, READ, VERIFY, POLL, {**READ, "device": "alias"}]},
         ))
@@ -408,9 +498,9 @@ class ExpansionTests(Rejections):
                 with self.subTest(addr=(addr_bits, addr_order), data=(data_bits, data_order)):
                     profile = {"address": "0X48", "register_address_bits": addr_bits, "register_data_bits": data_bits}
                     if addr_order is not None:
-                        profile["address_byte_order"] = addr_order
+                        profile["register_address_byte_order"] = addr_order
                     if data_order is not None:
-                        profile["data_byte_order"] = data_order
+                        profile["register_data_byte_order"] = data_order
                     program = normalize(config(WRITE, devices={"chip": profile}))
                     instruction = program.instructions[0]
                     self.assertEqual((instruction.device, instruction.reg_addr, instruction.value), (0x48, 0x12, 0x34))
@@ -443,18 +533,19 @@ class ExpansionTests(Rejections):
         adc = dict(device_name="adc", device=0x48, data_width=Width.width_16)
         pll = dict(device_name="pll", device=0x68, addr_width=Width.width_16)
         self.assertEqual(program.instructions, (
-            Instruction(Opcode.op_delay, delay_ms=100),
-            Instruction(Opcode.op_write, reg_addr=5, value=0x1234, **adc),
-            Instruction(Opcode.op_verify, reg_addr=5, value=0x1234, mask=0xFFFF, **adc),
-            Instruction(Opcode.op_write, reg_addr=6, value=0x3456, **adc),
-            Instruction(Opcode.op_verify, reg_addr=6, value=0x3456, mask=0xFFFF, **adc),
-            Instruction(Opcode.op_wait_until, reg_addr=0x10, value=1, mask=1, poll_ms=10, timeout_ms=500, **pll),
-            Instruction(Opcode.op_config_done),
-            Instruction(Opcode.op_loop_begin),
-            Instruction(Opcode.op_read, reg_addr=3, result_id=0, **adc),
-            Instruction(Opcode.op_read, reg_addr=4, result_id=1, **adc),
-            Instruction(Opcode.op_read, reg_addr=5, result_id=2, **adc),
-            Instruction(Opcode.op_loop_end, loop_ms=1000),
+            Instruction(Opcode.op_delay, delay_ms=100, source="startup_delay_ms"),
+            Instruction(Opcode.op_write, reg_addr=5, value=0x1234, source="configuration[0]", **adc),
+            Instruction(Opcode.op_verify, reg_addr=5, value=0x1234, mask=0xFFFF, source="configuration[0].verify", **adc),
+            Instruction(Opcode.op_write, reg_addr=6, value=0x3456, source="configuration[1]", **adc),
+            Instruction(Opcode.op_verify, reg_addr=6, value=0x3456, mask=0xFFFF, source="configuration[1].verify", **adc),
+            Instruction(Opcode.op_wait_until, reg_addr=0x10, value=1, mask=1, poll_ms=10, timeout_ms=500,
+                        source="configuration[2]", **pll),
+            Instruction(Opcode.op_config_done, source="(end of configuration)"),
+            Instruction(Opcode.op_loop_begin, source="monitoring"),
+            Instruction(Opcode.op_read, reg_addr=3, result_id=0, source="monitoring.operations[0]", **adc),
+            Instruction(Opcode.op_read, reg_addr=4, result_id=1, source="monitoring.operations[1]", **adc),
+            Instruction(Opcode.op_read, reg_addr=5, result_id=2, source="monitoring.operations[2]", **adc),
+            Instruction(Opcode.op_loop_end, loop_ms=1000, source="monitoring.interval_ms"),
         ))
         self.assertEqual(emit_vhdl(program), GOLDEN)
 
@@ -495,15 +586,9 @@ class CliTests(unittest.TestCase):
 
     def test_validate_and_inspect(self):
         summary = self.cli("validate", self.source.name)
-        for part in ("v1", "board_config_pkg", "2 devices", "12 instructions", "periodic"):
-            self.assertIn(part, summary)
-        listing = self.cli("inspect", self.source.name)
-        self.assertEqual(listing, inspect_program(load_program(REFERENCE)) + "\n")
-        for part in ("PC   0  DELAY", "PC   1  WRITE", "PC   2  VERIFY", "'pll' @ 0x68", "expected=0x0001",
-                     "poll=10 ms", "timeout=500 ms", "PC   6  CONFIG_DONE", "PC   7  LOOP_BEGIN",
-                     "id=2", "PC  11  LOOP_END  loop=1000 ms"):
-            self.assertIn(part, listing)
-        self.assertNotIn("addr_order", listing)
+        self.assertEqual(summary, "Valid schema v1 I2C program board_config (board_config_pkg), "
+                                  "2 devices, 12 instructions, periodic\n")
+        self.assertEqual(self.cli("inspect", self.source.name), INSPECT_GOLDEN)
         self.assertFalse(self.output.exists())
 
     def test_cli_errors_and_streams(self):
@@ -512,7 +597,7 @@ class CliTests(unittest.TestCase):
         self.source.write_bytes(b'{"name":}')
         for command in ("validate", "inspect"):
             self.cli(command, self.source.name, status=1, diagnostic="JSON error: $: line 1")
-        self.source.write_bytes(b'{"schema_version": true, "name": "s", "devices": {}, "configuration": []}')
+        self.source.write_bytes(b'{"schema_version": true, "protocol": "i2c", "name": "s", "devices": {}, "configuration": []}')
         self.cli("validate", self.source.name, status=1, diagnostic="structural error: schema_version:")
 
     def test_write_unchanged_conflict_and_force(self):
@@ -579,8 +664,8 @@ class CliTests(unittest.TestCase):
             self.cli("generate", same, "--output", other / "first.vhd", cwd=other)
 
             variant = json.loads(self.source.read_bytes())
-            variant["devices"]["adc"].update(address=72, address_byte_order="lsb_first")
-            variant["devices"]["pll"].update(address="0X0068", data_byte_order="lsb_first")
+            variant["devices"]["adc"].update(address=72, register_address_byte_order="lsb_first")
+            variant["devices"]["pll"].update(address="0X0068", register_data_byte_order="lsb_first")
             variant["configuration"][0].update(register="0X5", value=4660)
             variant["configuration"][1].update(register="0x06", value="0X3456")
             variant["configuration"][2].update(register=16, expected=1, mask="0X01")

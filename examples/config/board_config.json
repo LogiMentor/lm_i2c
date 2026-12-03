@@ -1,18 +1,19 @@
 {
   "schema_version": 1,
+  "protocol": "i2c",
   "name": "board_config",
   "devices": {
     "adc": {
       "address": "0x48",
       "register_address_bits": 8,
       "register_data_bits": 16,
-      "data_byte_order": "msb_first"
+      "register_data_byte_order": "msb_first"
     },
     "pll": {
       "address": "0x68",
       "register_address_bits": 16,
       "register_data_bits": 8,
-      "address_byte_order": "msb_first"
+      "register_address_byte_order": "msb_first"
     }
   },
   "startup_delay_ms": 100,
