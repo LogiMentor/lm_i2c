@@ -21,6 +21,7 @@
 --   7 : HIGH phases ended early while SDA changes right after the SCL fall
 --   8 : SCL falls during the repeated-START setup interval
 --   9 : SDA already LOW at the repeated-START SCL rise is arbitration loss
+--  10 : SDA pulse during the repeated-START setup interval
 --
 --  Cases 0 and 1 have another controller, so they do not apply with
 --  g_single_controller.
@@ -62,6 +63,7 @@ architecture a_tb of tb_lm_i2c_master_robust is
   end function f_mode_time;
 
   constant C_PHASES     : positive := 10;
+  constant C_SDA_PULSE  : time     := 150 ns;
   constant C_CLK_PERIOD : time := 2 * ((1 sec / g_clk_freq_hz + 2 fs) / 2);
   constant C_T_LOW      : time := f_mode_time(4.7 us, 1.3 us);
   constant C_T_HIGH     : time := f_mode_time(4.0 us, 0.6 us);
@@ -512,6 +514,31 @@ begin
             report "controller kept driving after repeated-START loss"
             severity failure;
           p_ext_stop;
+
+        when 10 =>
+          p_reset('1', v_phase);
+          p_launch('1', '0', '0', x"A0");
+          p_response(x"00", '1', '0');
+          v_starts := s_starts;
+          v_stops  := s_stops;
+          p_launch('1', '1', '0', x"A0");
+          wait until rising_edge(s_scl);
+          -- Keep the pulse clear of both ends of the sampled setup interval.
+          wait for 4 * C_CLK_PERIOD + v_phase *
+            ((C_T_SU_STA - C_SDA_PULSE - 7 * C_CLK_PERIOD) / C_PHASES);
+          s_ext_sda_low <= '1';
+          p_expect_passive(C_SDA_PULSE);
+          s_ext_sda_low <= '0';
+          v_time := now;
+          p_response(x"00", '0', '1');
+          p_launch('1', '1', '0', x"A0");
+          p_expect_passive(C_T_BUF - (now - v_time));
+          -- Only the pulse itself created a START and a STOP on the bus.
+          assert s_starts = v_starts + 1 and s_stops = v_stops + 1
+            report "controller answered an SDA pulse with START"
+            severity failure;
+          p_expect_start(v_starts + 1);
+          p_response(x"00", '1', '0');
 
         when others =>
           assert false

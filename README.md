@@ -636,8 +636,12 @@ Automatic arbitration retry is intentionally left to the caller.
 
 For a repeated START, SDA that is already LOW when SCL rises means that another
 device is transmitting zero, and the core reports arbitration loss. SDA that
-falls while SCL is HIGH is the repeated START of a synchronized controller.
-The core joins it and arbitrates on the byte that follows.
+falls while SCL is HIGH can be the repeated START of a synchronized controller
+or a disturbance. The core then waits without driving SDA. If SDA stays LOW for
+the START hold time or until SCL falls, the core joins the repeated START and
+arbitrates on the byte that follows. If SDA rises while SCL is still HIGH, the
+core releases the bus and reports arbitration loss; that rise is a STOP, so the
+bus qualifies free after tBUF for both values of `g_single_controller`.
 
 ### Clock synchronization
 

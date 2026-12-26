@@ -34,6 +34,12 @@ unreleased changes under the heading below.
 
 ### Changed
 
+- Controller: SDA pulled LOW by another device while this core prepares a
+  repeated START is no longer an immediate arbitration loss. The core waits
+  without driving SDA. If SDA rises while SCL is still HIGH, it releases the bus
+  and reports `rsp_arb_lost_o`, as v0.2.0 did at the SDA fall. If SDA stays LOW
+  for the START hold time or until SCL falls, the core continues with the byte,
+  where v0.2.0 reported arbitration loss.
 - Controller: configurations below a minimum system clock are now rejected at
   elaboration. `g_clk_freq_hz` must be at least 1,666,667 Hz when
   `g_i2c_freq_hz` exceeds 100 kHz, and at least 250,001 Hz otherwise, in
