@@ -34,6 +34,7 @@ entity example_sequencer is
     scl_low_o        : out std_logic;
     sda_low_o        : out std_logic;
     busy_o           : out std_logic;
+    bus_busy_o       : out std_logic;
     delay_wait_o     : out std_logic;
     cfg_done_o       : out std_logic;
     done_o           : out std_logic;
@@ -90,10 +91,13 @@ begin
       result_reg_o => result_reg_o, result_data_o => result_data_o
     );
 
+  -- This controller is the only one on the bus. Set g_single_controller to
+  -- false if any other controller can drive SCL or SDA.
   inst_master : entity work.lm_i2c_master
     generic map (
-      g_clk_freq_hz => g_clk_freq_hz,
-      g_i2c_freq_hz => g_i2c_freq_hz
+      g_clk_freq_hz       => g_clk_freq_hz,
+      g_i2c_freq_hz       => g_i2c_freq_hz,
+      g_single_controller => true
     )
     port map (
       clk_i => clk_i, rst_n_i => rst_n_i, bus_assume_free_i => bus_assume_free_i,
@@ -105,6 +109,6 @@ begin
       rsp_data_o => s_rsp_data, rsp_nack_o => s_rsp_nack,
       rsp_arb_lost_o => s_rsp_arb_lost, rsp_cmd_error_o => s_rsp_cmd_error,
       scl_i => scl_i, sda_i => sda_i, scl_low_o => scl_low_o, sda_low_o => sda_low_o,
-      busy_o => open, bus_busy_o => open
+      busy_o => open, bus_busy_o => bus_busy_o
     );
 end architecture a_rtl;
