@@ -232,10 +232,11 @@ architecture a_rtl of lm_i2c_master is
   signal s_sda_meta : std_logic;
   signal s_sda_sync : std_logic;
   signal s_sda_prev : std_logic;
-  signal s_sync_ready : natural range 0 to 2;
+  signal s_sync_ready : natural range 0 to 3;
 
   signal s_bus_busy  : std_logic;
   signal s_stop_seen : std_logic;
+  signal s_assume_ok : std_logic;
   signal s_free_cnt  : natural range 0 to C_BUF_CYCLES;
   signal s_owned     : std_logic;
 
@@ -292,13 +293,18 @@ begin
         s_scl_sync <= s_scl_meta;
         s_sda_meta <= sda_i;
         s_sda_sync <= s_sda_meta;
-        if s_sync_ready < 2 then
+        if s_sync_ready < 3 then
           s_sync_ready <= s_sync_ready + 1;
         end if;
       end if;
     end if;
   end process proc_sync_inputs;
 
+  -- bus_assume_free_i can stand in for a STOP only while no transfer is known
+  -- to have started since reset or the last STOP. A LOW level alone is not a
+  -- START and must not revoke the assumption, or a bus that is merely LOW at
+  -- reset release would never qualify free. START and STOP detection needs a
+  -- previous sample taken after reset release.
   proc_bus_status : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -306,6 +312,7 @@ begin
         s_sda_prev  <= '1';
         s_bus_busy  <= '1';
         s_stop_seen <= '0';
+        s_assume_ok <= '1';
         s_free_cnt  <= 0;
       else
         if s_sync_ready < 2 then
@@ -315,16 +322,21 @@ begin
         elsif s_owned = '1' then
           s_bus_busy <= '1';
           s_stop_seen <= '0';
+          s_assume_ok <= '0';
           s_free_cnt <= 0;
-        elsif s_scl_sync = '1' and
+        elsif s_sync_ready = 3 and
+              s_scl_sync = '1' and
               s_sda_prev = '1' and s_sda_sync = '0' then
           s_bus_busy  <= '1';
           s_stop_seen <= '0';
+          s_assume_ok <= '0';
           s_free_cnt  <= 0;
-        elsif s_scl_sync = '1' and
+        elsif s_sync_ready = 3 and
+              s_scl_sync = '1' and
               s_sda_prev = '0' and s_sda_sync = '1' then
           s_bus_busy  <= '1';
           s_stop_seen <= '1';
+          s_assume_ok <= '1';
           s_free_cnt  <= 0;
         elsif s_scl_sync = '0' or s_sda_sync = '0' then
           s_bus_busy  <= '1';
@@ -332,7 +344,8 @@ begin
           s_free_cnt  <= 0;
         elsif s_bus_busy = '0' then
           s_free_cnt <= C_BUF_CYCLES;
-        elsif s_stop_seen = '1' or bus_assume_free_i = '1' then
+        elsif s_stop_seen = '1' or
+              (bus_assume_free_i = '1' and s_assume_ok = '1') then
           if s_free_cnt = C_BUF_CYCLES - 1 then
             s_bus_busy <= '0';
             s_free_cnt <= C_BUF_CYCLES;

@@ -7,6 +7,13 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+### Fixed
+
+- Controller: `bus_assume_free_i = '1'` no longer lets a command generate START
+  during another controller's transfer when SCL and SDA stay HIGH longer than
+  tBUF. The assumption now covers only the initial qualification after reset.
+  An observed START or local ownership requires a real STOP plus tBUF.
+
 ## 0.2.0 - 2026-12-03
 
 ### Added

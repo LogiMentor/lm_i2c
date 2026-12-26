@@ -132,10 +132,14 @@ try {
   $masterTb = Join-Path $PSScriptRoot "tb_lm_i2c_master.vhd"
   $masterResetTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_reset.vhd"
   $masterInvalidTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_invalid.vhd"
+  $masterRobustTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_robust.vhd"
+  $multiTb = Join-Path $PSScriptRoot "tb_lm_i2c_multi.vhd"
   $targetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target.vhd"
   $targetResetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_reset.vhd"
   $targetInvalidTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_invalid.vhd"
   $masterMarker = "lm_i2c_master self-check passed"
+  $robustMarker = "lm_i2c_master robustness self-check passed"
+  $multiMarker = "lm_i2c multi-controller self-check passed"
   $targetMarker = "lm_i2c_target functional self-check passed"
 
   $sequencerRtl = @(
@@ -217,6 +221,8 @@ try {
     $masterTb,
     $masterResetTb,
     $masterInvalidTb,
+    $masterRobustTb,
+    $multiTb,
     $targetTb,
     $targetResetTb,
     $targetInvalidTb
@@ -234,6 +240,13 @@ try {
     "--workdir=$simWork",
     "tb_lm_i2c_master_invalid"
   )
+  Invoke-Ghdl @(
+    "-e",
+    "--std=08",
+    "--workdir=$simWork",
+    "tb_lm_i2c_master_robust"
+  )
+  Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_multi")
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_target")
   Invoke-Ghdl @(
     "-e",
@@ -306,6 +319,72 @@ try {
         "--assert-level=error",
         "--stop-time=$StopTime"
       )
+  }
+
+  # Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns.
+  $robustCases = @(
+    "0 50000000 400000 100 0 0"
+    "0 10000000 100000 100 0 0"
+    "0 2000000 200000 100 0 0"
+    "1 50000000 400000 100 0 0"
+    "1 10000000 100000 100 0 0"
+    "1 2000000 200000 100 0 0"
+    "2 50000000 400000 100 0 0"
+    "2 10000000 100000 100 0 0"
+    "2 2000000 200000 100 0 0"
+    "3 50000000 400000 100 0 0"
+    "3 10000000 100000 100 0 0"
+    "3 2000000 200000 100 0 0"
+    # End of robustness cases
+  )
+  for ($index = 0; $index -lt $robustCases.Count; $index++) {
+    $fields = $robustCases[$index] -split " "
+    Write-Host "Running robustness case $($robustCases[$index])"
+    Invoke-GhdlWithMarker `
+      -Marker $robustMarker `
+      -OutputFile (Join-Path $workRoot "robust-$index.txt") `
+      -Arguments @(
+        "-r",
+        "--std=08",
+        "--workdir=$simWork",
+        "tb_lm_i2c_master_robust",
+        "-gg_case=$($fields[0])",
+        "-gg_clk_freq_hz=$($fields[1])",
+        "-gg_i2c_freq_hz=$($fields[2])",
+        "-gg_data_setup_ns=$($fields[3])",
+        "-gg_sda_fall_ns=$($fields[4])",
+        "-gg_scl_rise_ns=$($fields[5])",
+        "--assert-level=error",
+        "--stop-time=$StopTime"
+      )
+  }
+
+  # Clock Hz and SCL Hz of controller 0, then of controller 1.
+  $multiConfigs = @(
+    "50000000 100000 50000000 100000"
+    "10000000 100000 10000000 100000"
+  )
+  for ($index = 0; $index -lt $multiConfigs.Count; $index++) {
+    $fields = $multiConfigs[$index] -split " "
+    foreach ($multiCase in @(9)) {
+      Write-Host "Running multi-controller case ${multiCase}: $($multiConfigs[$index])"
+      Invoke-GhdlWithMarker `
+        -Marker $multiMarker `
+        -OutputFile (Join-Path $workRoot "multi-$index-$multiCase.txt") `
+        -Arguments @(
+          "-r",
+          "--std=08",
+          "--workdir=$simWork",
+          "tb_lm_i2c_multi",
+          "-gg_case=$multiCase",
+          "-gg_clk_0_hz=$($fields[0])",
+          "-gg_i2c_0_hz=$($fields[1])",
+          "-gg_clk_1_hz=$($fields[2])",
+          "-gg_i2c_1_hz=$($fields[3])",
+          "--assert-level=error",
+          "--stop-time=$StopTime"
+        )
+    }
   }
 
   $targetTestCases = @(

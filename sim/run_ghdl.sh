@@ -46,10 +46,14 @@ target_rtl="$repo_root/src/lm_i2c_target.vhd"
 master_tb="$script_dir/tb_lm_i2c_master.vhd"
 master_reset_tb="$script_dir/tb_lm_i2c_master_reset.vhd"
 master_invalid_tb="$script_dir/tb_lm_i2c_master_invalid.vhd"
+master_robust_tb="$script_dir/tb_lm_i2c_master_robust.vhd"
+multi_tb="$script_dir/tb_lm_i2c_multi.vhd"
 target_tb="$script_dir/tb_lm_i2c_target.vhd"
 target_reset_tb="$script_dir/tb_lm_i2c_target_reset.vhd"
 target_invalid_tb="$script_dir/tb_lm_i2c_target_invalid.vhd"
 master_marker="lm_i2c_master self-check passed"
+robust_marker="lm_i2c_master robustness self-check passed"
+multi_marker="lm_i2c multi-controller self-check passed"
 target_marker="lm_i2c_target functional self-check passed"
 
 sequencer_rtl=(
@@ -131,10 +135,13 @@ run_expected_failure() {
 "$ghdl_bin" -a --std=08 --workdir="$sim_work" \
   "$master_rtl" "$target_rtl" "${sequencer_rtl[@]}" \
   "$master_tb" "$master_reset_tb" "$master_invalid_tb" \
+  "$master_robust_tb" "$multi_tb" \
   "$target_tb" "$target_reset_tb" "$target_invalid_tb" "${sequencer_tests[@]}"
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_invalid
+"$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_robust
+"$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_multi
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_invalid
@@ -174,6 +181,62 @@ for reset_case in {0..14}; do
     -gg_reset_case="$reset_case" \
     --assert-level=error \
     --stop-time="$stop_time"
+done
+
+# Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns.
+robust_cases=(
+  "0 50000000 400000 100 0 0"
+  "0 10000000 100000 100 0 0"
+  "0 2000000 200000 100 0 0"
+  "1 50000000 400000 100 0 0"
+  "1 10000000 100000 100 0 0"
+  "1 2000000 200000 100 0 0"
+  "2 50000000 400000 100 0 0"
+  "2 10000000 100000 100 0 0"
+  "2 2000000 200000 100 0 0"
+  "3 50000000 400000 100 0 0"
+  "3 10000000 100000 100 0 0"
+  "3 2000000 200000 100 0 0"
+  # End of robustness cases
+)
+for robust_index in "${!robust_cases[@]}"; do
+  read -r robust_case clock_hz bus_hz setup_ns fall_ns rise_ns \
+    <<<"${robust_cases[$robust_index]}"
+  printf 'Running robustness case %s\n' "${robust_cases[$robust_index]}"
+  run_with_marker "$robust_marker" "$work_root/robust-$robust_index.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_master_robust \
+    -gg_case="$robust_case" \
+    -gg_clk_freq_hz="$clock_hz" \
+    -gg_i2c_freq_hz="$bus_hz" \
+    -gg_data_setup_ns="$setup_ns" \
+    -gg_sda_fall_ns="$fall_ns" \
+    -gg_scl_rise_ns="$rise_ns" \
+    --assert-level=error \
+    --stop-time="$stop_time"
+done
+
+# Clock Hz and SCL Hz of controller 0, then of controller 1.
+multi_configs=(
+  "50000000 100000 50000000 100000"
+  "10000000 100000 10000000 100000"
+)
+for multi_index in "${!multi_configs[@]}"; do
+  read -r clock_0_hz bus_0_hz clock_1_hz bus_1_hz \
+    <<<"${multi_configs[$multi_index]}"
+  for multi_case in 9; do
+    printf 'Running multi-controller case %s: %s\n' \
+      "$multi_case" "${multi_configs[$multi_index]}"
+    run_with_marker "$multi_marker" \
+      "$work_root/multi-$multi_index-$multi_case.txt" \
+      "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_multi \
+      -gg_case="$multi_case" \
+      -gg_clk_0_hz="$clock_0_hz" \
+      -gg_i2c_0_hz="$bus_0_hz" \
+      -gg_clk_1_hz="$clock_1_hz" \
+      -gg_i2c_1_hz="$bus_1_hz" \
+      --assert-level=error \
+      --stop-time="$stop_time"
+  done
 done
 
 config_index=0

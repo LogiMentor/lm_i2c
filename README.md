@@ -230,6 +230,8 @@ stuck-bus recovery.
 | `sim/tb_lm_i2c_master.vhd` | Resolved-bus functional and timing regression |
 | `sim/tb_lm_i2c_master_reset.vhd` | Reset-abort phase regression |
 | `sim/tb_lm_i2c_master_invalid.vhd` | Expected-failure generic checks |
+| `sim/tb_lm_i2c_master_robust.vhd` | Directed controller robustness cases across system-clock phases |
+| `sim/tb_lm_i2c_multi.vhd` | Two controllers and one target on one bus with independent clocks |
 | `sim/tb_lm_i2c_target.vhd` | Target functional, timing, and controller integration regression |
 | `sim/tb_lm_i2c_target_reset.vhd` | Target reset-abort phase regression |
 | `sim/tb_lm_i2c_target_invalid.vhd` | Target expected-failure generic checks |
@@ -273,7 +275,7 @@ minimum and `8 * g_i2c_freq_hz`. For example, 400 kHz requires at least
 | --- | --- | --- |
 | `clk_i` | input | system clock |
 | `rst_n_i` | input | active-low synchronous reset |
-| `bus_assume_free_i` | input | Permit HIGH+tBUF bus-free qualification without an observed STOP. |
+| `bus_assume_free_i` | input | Permit the initial HIGH+tBUF bus-free qualification after reset without an observed STOP. |
 | `cmd_valid_i` | input | command fields are valid |
 | `cmd_ready_o` | output | command can be accepted |
 | `cmd_start_i` | input | prepend START or repeated START |
@@ -501,8 +503,16 @@ phase in an active transfer.
 The core qualifies the bus free after tBUF only when either:
 
 - it observes a real STOP on synchronized SCL and SDA; or
-- `bus_assume_free_i = '1'` and synchronized SCL and SDA remain continuously
+- `bus_assume_free_i = '1'`, no transfer is known to have started since reset
+  or the last observed STOP, and synchronized SCL and SDA remain continuously
   HIGH for the complete mode-specific tBUF interval.
+
+The assumption serves the initial qualification after reset. An observed START
+from another controller, or local ownership of the bus, revokes it. From then
+on only a real STOP followed by tBUF frees the bus, however long a logic-one
+HIGH phase lasts. A LOW level is not a START and does not revoke the
+assumption: a bus that is LOW at reset release, or that sees an isolated SCL
+LOW pulse while idle, qualifies once both lines have been HIGH for tBUF.
 
 `bus_assume_free_i` must be static or synchronous to `clk_i`. It is sampled
 directly and is not synchronized inside the core.
@@ -515,6 +525,12 @@ in the middle of a foreign transfer whose current SCL and SDA levels are both
 HIGH. Assertion while either line is LOW never qualifies the bus, and reset
 always clears an earlier qualification.
 
+A transfer that ends without a STOP keeps `bus_busy_o = '1'` even with
+`bus_assume_free_i = '1'`. This happens when another controller is reset in
+mid-transfer, or when a disturbance makes this core report arbitration loss on
+a bus without other controllers. Recovery then requires a STOP on the bus or a
+reset of this core.
+
 For an accepted command with `cmd_start_i = '1'`:
 
 - without local ownership, the core waits internally until the physical bus
@@ -523,7 +539,9 @@ For an accepted command with `cmd_start_i = '1'`:
   tLOW preparation interval.
 
 The waiting command keeps `cmd_ready_o` low and `busy_o` high. It never pulls
-SDA low in the middle of another controller's transfer.
+SDA low in the middle of another controller's transfer. Two controllers that
+request a free bus at nearly the same time can both generate START, and
+[arbitration](#clock-stretching-and-arbitration) then selects one.
 
 A command without `cmd_start_i` is legal only while this core owns the bus. If
 there is no ownership, the command produces a deterministic
@@ -1184,6 +1202,8 @@ Both runners:
 - run slower actual buses at 50 kHz and 10 kHz under a configured 400 kHz
   maximum, and at 25 kHz under a configured 100 kHz maximum;
 - run reset injection through every major controller and target bus phase;
+- repeat directed bus-free qualification cases at ten system-clock phases;
+- run two real controllers and one real target with independent clocks;
 - execute the sequencer against independent byte-command expectations and
   on a resolved bus with a real controller and two real targets;
 - exercise sequencer reset, polling deadlines, results under backpressure,
