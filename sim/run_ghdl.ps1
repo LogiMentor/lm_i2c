@@ -134,6 +134,7 @@ try {
   $masterInvalidTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_invalid.vhd"
   $masterRobustTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_robust.vhd"
   $multiTb = Join-Path $PSScriptRoot "tb_lm_i2c_multi.vhd"
+  $pullupTb = Join-Path $PSScriptRoot "tb_lm_i2c_pullup.vhd"
   $targetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target.vhd"
   $targetResetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_reset.vhd"
   $targetInvalidTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_invalid.vhd"
@@ -223,6 +224,7 @@ try {
     $masterInvalidTb,
     $masterRobustTb,
     $multiTb,
+    $pullupTb,
     $targetTb,
     $targetResetTb,
     $targetInvalidTb
@@ -247,6 +249,7 @@ try {
     "tb_lm_i2c_master_robust"
   )
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_multi")
+  Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_pullup")
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_target")
   Invoke-Ghdl @(
     "-e",
@@ -417,6 +420,18 @@ try {
         )
     }
   }
+
+  Invoke-GhdlWithMarker `
+    -Marker "lm_i2c weak pull-up self-check passed" `
+    -OutputFile (Join-Path $workRoot "pullup.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$simWork",
+      "tb_lm_i2c_pullup",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
 
   $targetTestCases = @(
     @{ Clock = 10000000; Maximum = 50000; Actual = 50000 },

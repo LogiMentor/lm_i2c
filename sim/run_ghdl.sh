@@ -48,6 +48,7 @@ master_reset_tb="$script_dir/tb_lm_i2c_master_reset.vhd"
 master_invalid_tb="$script_dir/tb_lm_i2c_master_invalid.vhd"
 master_robust_tb="$script_dir/tb_lm_i2c_master_robust.vhd"
 multi_tb="$script_dir/tb_lm_i2c_multi.vhd"
+pullup_tb="$script_dir/tb_lm_i2c_pullup.vhd"
 target_tb="$script_dir/tb_lm_i2c_target.vhd"
 target_reset_tb="$script_dir/tb_lm_i2c_target_reset.vhd"
 target_invalid_tb="$script_dir/tb_lm_i2c_target_invalid.vhd"
@@ -135,13 +136,14 @@ run_expected_failure() {
 "$ghdl_bin" -a --std=08 --workdir="$sim_work" \
   "$master_rtl" "$target_rtl" "${sequencer_rtl[@]}" \
   "$master_tb" "$master_reset_tb" "$master_invalid_tb" \
-  "$master_robust_tb" "$multi_tb" \
+  "$master_robust_tb" "$multi_tb" "$pullup_tb" \
   "$target_tb" "$target_reset_tb" "$target_invalid_tb" "${sequencer_tests[@]}"
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_invalid
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_robust
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_multi
+"$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_pullup
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_invalid
@@ -269,6 +271,12 @@ for multi_index in "${!multi_configs[@]}"; do
       --stop-time="$stop_time"
   done
 done
+
+run_with_marker "lm_i2c weak pull-up self-check passed" \
+  "$work_root/pullup.txt" \
+  "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_pullup \
+  --assert-level=error \
+  --stop-time="$stop_time"
 
 config_index=0
 for config in \

@@ -234,6 +234,7 @@ stuck-bus recovery.
 | `sim/tb_lm_i2c_master_invalid.vhd` | Expected-failure generic checks |
 | `sim/tb_lm_i2c_master_robust.vhd` | Directed controller robustness cases across system-clock phases |
 | `sim/tb_lm_i2c_multi.vhd` | Two controllers and one target on one bus with independent clocks |
+| `sim/tb_lm_i2c_pullup.vhd` | Documented pad connection with weak `'H'` pull-ups |
 | `sim/tb_lm_i2c_target.vhd` | Target functional, timing, and controller integration regression |
 | `sim/tb_lm_i2c_target_reset.vhd` | Target reset-abort phase regression |
 | `sim/tb_lm_i2c_target_invalid.vhd` | Target expected-failure generic checks |
@@ -368,9 +369,16 @@ open-drain output-enable and return the resolved pad level to its input:
 scl_io <= '0' when s_scl_low = '1' else 'Z';
 sda_io <= '0' when s_sda_low = '1' else 'Z';
 
-s_scl_in <= scl_io;
-s_sda_in <= sda_io;
+s_scl_in <= to_x01(scl_io);
+s_sda_in <= to_x01(sda_io);
 ```
+
+The cores compare their inputs with `'1'` and `'0'`. In simulation, a pull-up
+modeled as a weak `'H'` resolves to `'H'`, which is not equal to `'1'`, so
+without the conversion the cores wait forever for a HIGH level. The IEEE
+`to_x01` function maps `'H'` to `'1'` and `'L'` to `'0'`. It adds no hardware,
+where the input buffer always returns a binary level. Use the same connection
+for `lm_i2c_target`.
 
 External pull-ups are required. Follow the target device's electrical and I/O
 buffer guidance.
@@ -455,7 +463,8 @@ protocol-required byte register, not a transmit FIFO.
 | `scl_low_o` | output | one actively pulls SCL LOW; zero releases SCL |
 | `sda_low_o` | output | one actively pulls SDA LOW; zero releases SDA |
 
-These open-drain semantics are identical to the controller interface. The
+These open-drain semantics are identical to the controller interface. Use the
+same pad connection, including `to_x01` on the returned levels. The
 target never drives either line HIGH.
 
 ### Target bus synchronization, timing, and stretching
@@ -1258,6 +1267,7 @@ Both runners:
   3,076,924 Hz/333 kHz, plus the 3.2 MHz/400 kHz ratio boundary;
 - run slower actual buses at 50 kHz and 10 kHz under a configured 400 kHz
   maximum, and at 25 kHz under a configured 100 kHz maximum;
+- run the controller and target through tri-state pads with weak `'H'` pull-ups;
 - run reset injection through every major controller and target bus phase;
 - repeat directed bus-free qualification, START/STOP detection, and early
   SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock

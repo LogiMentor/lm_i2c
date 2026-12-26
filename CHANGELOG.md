@@ -34,6 +34,8 @@ unreleased changes under the heading below.
   detection could not support without missing a minimum-setup STOP. This
   affects requests above 100 kHz and below about 208.3 kHz, and requests up to
   31.25 kHz.
+- README: the open-drain pad example converts the returned levels with `to_x01`,
+  which simulations with weak `'H'` pull-ups require for both cores.
 
 ## 0.2.0 - 2026-12-03
 
