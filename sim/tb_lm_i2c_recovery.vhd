@@ -7,9 +7,12 @@
 -- Description:
 --  Behavior after a bus disturbance with one controller, one real target, and
 --  bus_assume_free_i high. g_sequencer selects who issues the commands: the
---  testbench or a real lm_i2c_sequencer. Every transfer writes 0x5A to register
---  0x35 of target 0x12. Each scenario is repeated at C_PHASES alignments
---  between the system clock and the disturbance.
+--  testbench or a real lm_i2c_sequencer. Every transfer writes to register 0x35
+--  of target 0x12, and the last one writes 0x5A. Each scenario is repeated at
+--  C_PHASES alignments between the system clock and the disturbance.
+--
+--  With g_single_controller, cases 1, 2, and 7 must free the bus without a
+--  controller reset. The other cases have the same outcome for both values.
 --
 --  g_case selects the scenario:
 --   0 : arbitration loss, SDA released while SCL is HIGH
@@ -35,10 +38,11 @@ use work.lm_i2c_seq_pkg.all;
 
 entity tb_lm_i2c_recovery is
   generic (
-    g_case        : natural  := 0;
-    g_sequencer   : boolean  := false;
-    g_clk_freq_hz : positive := 10_000_000;
-    g_i2c_freq_hz : positive := 400_000
+    g_case              : natural  := 0;
+    g_sequencer         : boolean  := false;
+    g_single_controller : boolean  := false;
+    g_clk_freq_hz       : positive := 10_000_000;
+    g_i2c_freq_hz       : positive := 400_000
   );
 end entity tb_lm_i2c_recovery;
 
@@ -56,13 +60,34 @@ architecture a_tb of tb_lm_i2c_recovery is
   constant C_BLOCKED    : time := 500 us;
   -- Shortens the initial delay to 1000 cycles. No other sequencer time is used.
   constant C_SEQ_HZ     : positive := 1_000_000;
-  constant C_PROGRAM    : t_i2c_program := (
-    f_instruction(opcode => op_delay, delay_ms => 1),
-    f_instruction(opcode => op_config_done),
-    f_instruction(opcode => op_write, device => 16#12#, reg_addr => x"0035",
-                  value => x"005A"),
-    f_instruction(opcode => op_end_program)
-  );
+
+  -- Case 7 disturbs the end of a transfer. The single-controller variant needs
+  -- a following one to prove that the sequencer continues by itself.
+  function f_program return t_i2c_program is
+    constant C_ONE_WRITE : t_i2c_program := (
+      f_instruction(opcode => op_delay, delay_ms => 1),
+      f_instruction(opcode => op_config_done),
+      f_instruction(opcode => op_write, device => 16#12#, reg_addr => x"0035",
+                    value => x"005A"),
+      f_instruction(opcode => op_end_program)
+    );
+    constant C_TWO_WRITES : t_i2c_program := (
+      f_instruction(opcode => op_delay, delay_ms => 1),
+      f_instruction(opcode => op_config_done),
+      f_instruction(opcode => op_write, device => 16#12#, reg_addr => x"0035",
+                    value => x"00A5"),
+      f_instruction(opcode => op_write, device => 16#12#, reg_addr => x"0035",
+                    value => x"005A"),
+      f_instruction(opcode => op_end_program)
+    );
+  begin
+    if g_case = 7 and g_single_controller then
+      return C_TWO_WRITES;
+    end if;
+    return C_ONE_WRITE;
+  end function f_program;
+
+  constant C_PROGRAM : t_i2c_program := f_program;
 
   signal s_clk          : std_logic := '0';
   signal s_target_clk   : std_logic := '0';
@@ -130,8 +155,9 @@ begin
 
   inst_master : entity work.lm_i2c_master
     generic map (
-      g_clk_freq_hz => g_clk_freq_hz,
-      g_i2c_freq_hz => g_i2c_freq_hz
+      g_clk_freq_hz       => g_clk_freq_hz,
+      g_i2c_freq_hz       => g_i2c_freq_hz,
+      g_single_controller => g_single_controller
     )
     port map (
       clk_i             => s_clk,
@@ -530,9 +556,24 @@ begin
           wait for v_phase_time;
           p_disturb(false);
           p_expect_loss;
-          p_request;
-          p_expect_blocked(not g_sequencer);
-          p_reset_controller;
+          if g_single_controller and g_case = 1 then
+            wait for C_FREE_LIMIT + 1 us;
+            assert s_bus_busy = '0' and s_cmd_ready = '1'
+              report "single controller did not free the bus without reset"
+              severity failure;
+            -- The sequencer error is terminal although the bus is usable.
+            if g_sequencer then
+              wait for C_BLOCKED;
+              assert s_seq_error = '1' and s_bus_busy = '0'
+                report "sequencer left its terminal error without reset"
+                severity failure;
+              p_reset_controller;
+            end if;
+          else
+            p_request;
+            p_expect_blocked(not g_sequencer);
+            p_reset_controller;
+          end if;
           p_request;
           if g_case = 6 then
             p_expect_blocked(true);
@@ -544,9 +585,11 @@ begin
           wait for v_phase_time;
           p_disturb(false);
           p_request;
-          p_expect_blocked(true);
-          p_reset_controller;
-          p_request;
+          if not g_single_controller then
+            p_expect_blocked(true);
+            p_reset_controller;
+            p_request;
+          end if;
           p_expect_transfer;
 
         when 3 =>
@@ -631,17 +674,31 @@ begin
           wait until rising_edge(s_scl);
           wait for 200 ns + v_phase_time;
           s_ext_scl_low <= '1';
-          p_expect_success;
-          wait for 1 us;
-          s_ext_scl_low <= '0';
-          p_request;
-          wait for C_BLOCKED;
-          assert s_stops = v_stops and s_bus_busy = '1' and
-                 s_scl = '1' and s_sda = '1'
-            report "controller used a bus that did not carry a STOP"
-            severity failure;
-          p_reset_controller;
-          p_request;
+          if g_single_controller then
+            if g_sequencer then
+              wait for 5 us;
+            else
+              p_expect_success;
+            end if;
+            wait for 1 us;
+            assert s_stops = v_stops and s_sda = '1'
+              report "disturbance did not suppress the STOP"
+              severity failure;
+            s_ext_scl_low <= '0';
+            p_request;
+          else
+            p_expect_success;
+            wait for 1 us;
+            s_ext_scl_low <= '0';
+            p_request;
+            wait for C_BLOCKED;
+            assert s_stops = v_stops and s_bus_busy = '1' and
+                   s_scl = '1' and s_sda = '1'
+              report "controller used a bus that did not carry a STOP"
+              severity failure;
+            p_reset_controller;
+            p_request;
+          end if;
           p_expect_transfer;
 
         when others =>

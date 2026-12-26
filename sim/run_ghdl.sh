@@ -187,7 +187,8 @@ for reset_case in {0..14}; do
     --stop-time="$stop_time"
 done
 
-# Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns.
+# Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns,
+# and optionally g_single_controller, which is false when omitted.
 robust_cases=(
   "0 50000000 400000 100 0 0"
   "0 10000000 100000 100 0 0"
@@ -226,10 +227,18 @@ robust_cases=(
   "6 50000000 400000 100 20 50"
   "6 50000000 400000 100 200 50"
   "6 50000000 400000 100 300 50"
+  "2 10000000 100000 100 0 0 true"
+  "3 10000000 100000 100 0 0 true"
+  "4 2000000 200000 100 0 0 true"
+  "5 1666667 200000 100 0 0 true"
+  "6 50000000 400000 100 300 50 true"
+  "7 10000000 200000 100 0 0 true"
+  "8 10000000 200000 100 0 0 true"
+  "9 10000000 200000 100 0 0 true"
   # End of robustness cases
 )
 for robust_index in "${!robust_cases[@]}"; do
-  read -r robust_case clock_hz bus_hz setup_ns fall_ns rise_ns \
+  read -r robust_case clock_hz bus_hz setup_ns fall_ns rise_ns single \
     <<<"${robust_cases[$robust_index]}"
   printf 'Running robustness case %s\n' "${robust_cases[$robust_index]}"
   run_with_marker "$robust_marker" "$work_root/robust-$robust_index.txt" \
@@ -240,6 +249,7 @@ for robust_index in "${!robust_cases[@]}"; do
     -gg_data_setup_ns="$setup_ns" \
     -gg_sda_fall_ns="$fall_ns" \
     -gg_scl_rise_ns="$rise_ns" \
+    -gg_single_controller="${single:-false}" \
     --assert-level=error \
     --stop-time="$stop_time"
 done
@@ -280,14 +290,18 @@ run_with_marker "lm_i2c weak pull-up self-check passed" \
   --assert-level=error \
   --stop-time="$stop_time"
 
-# Clock Hz, SCL Hz, and whether a sequencer issues the commands.
+# Clock Hz, SCL Hz, whether a sequencer issues the commands, and
+# g_single_controller.
 recovery_configs=(
-  "10000000 400000 false"
-  "50000000 100000 false"
-  "10000000 400000 true"
+  "10000000 400000 false false"
+  "50000000 100000 false false"
+  "10000000 400000 true false"
+  "10000000 400000 false true"
+  "50000000 100000 false true"
+  "10000000 400000 true true"
 )
 for recovery_index in "${!recovery_configs[@]}"; do
-  read -r clock_hz bus_hz with_sequencer \
+  read -r clock_hz bus_hz with_sequencer single \
     <<<"${recovery_configs[$recovery_index]}"
   for recovery_case in {0..7}; do
     printf 'Running recovery case %s: %s\n' \
@@ -297,6 +311,7 @@ for recovery_index in "${!recovery_configs[@]}"; do
       "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_recovery \
       -gg_case="$recovery_case" \
       -gg_sequencer="$with_sequencer" \
+      -gg_single_controller="$single" \
       -gg_clk_freq_hz="$clock_hz" \
       -gg_i2c_freq_hz="$bus_hz" \
       --assert-level=error \

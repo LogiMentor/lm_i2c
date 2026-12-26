@@ -21,6 +21,9 @@
 --   7 : HIGH phases ended early while SDA changes right after the SCL fall
 --   8 : SCL falls during the repeated-START setup interval
 --   9 : SDA already LOW at the repeated-START SCL rise is arbitration loss
+--
+--  Cases 0 and 1 have another controller, so they do not apply with
+--  g_single_controller.
 -------------------------------------------------------------------------------
 -- Copyright 2026 LogiMentor Srl
 -- SPDX-License-Identifier: Apache-2.0
@@ -34,12 +37,13 @@ use std.env.all;
 
 entity tb_lm_i2c_master_robust is
   generic (
-    g_case          : natural  := 0;
-    g_clk_freq_hz   : positive := 50_000_000;
-    g_i2c_freq_hz   : positive := 400_000;
-    g_sda_fall_ns   : natural  := 0;
-    g_scl_rise_ns   : natural  := 0;
-    g_data_setup_ns : positive := 100
+    g_case              : natural  := 0;
+    g_clk_freq_hz       : positive := 50_000_000;
+    g_i2c_freq_hz       : positive := 400_000;
+    g_single_controller : boolean  := false;
+    g_sda_fall_ns       : natural  := 0;
+    g_scl_rise_ns       : natural  := 0;
+    g_data_setup_ns     : positive := 100
   );
 end entity tb_lm_i2c_master_robust;
 
@@ -113,8 +117,9 @@ begin
 
   inst_dut : entity work.lm_i2c_master
     generic map (
-      g_clk_freq_hz => g_clk_freq_hz,
-      g_i2c_freq_hz => g_i2c_freq_hz
+      g_clk_freq_hz       => g_clk_freq_hz,
+      g_i2c_freq_hz       => g_i2c_freq_hz,
+      g_single_controller => g_single_controller
     )
     port map (
       clk_i             => s_clk,

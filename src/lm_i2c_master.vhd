@@ -18,8 +18,10 @@ use ieee.std_logic_1164.all;
 
 entity lm_i2c_master is
   generic (
-    g_clk_freq_hz : positive;
-    g_i2c_freq_hz : positive := 100_000
+    g_clk_freq_hz       : positive;
+    g_i2c_freq_hz       : positive := 100_000;
+    -- True only if no other controller can ever drive the bus
+    g_single_controller : boolean  := false
   );
   port (
     -- Clock and reset
@@ -334,6 +336,8 @@ begin
   -- previous sample taken after reset release, with SCL HIGH in both samples.
   -- Otherwise a legal SDA update shortly before an SCL rise could be mistaken
   -- for a bus event.
+  -- With g_single_controller no foreign transfer can exist, so the assumption
+  -- is never revoked and a START without STOP cannot block the bus.
   proc_bus_status : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -375,7 +379,8 @@ begin
         elsif s_bus_busy = '0' then
           s_free_cnt <= C_BUF_CYCLES;
         elsif s_stop_seen = '1' or
-              (bus_assume_free_i = '1' and s_assume_ok = '1') then
+              (bus_assume_free_i = '1' and
+               (g_single_controller or s_assume_ok = '1')) then
           if s_free_cnt = C_BUF_CYCLES - 1 then
             s_bus_busy <= '0';
             s_free_cnt <= C_BUF_CYCLES;

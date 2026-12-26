@@ -327,7 +327,8 @@ try {
       )
   }
 
-  # Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns.
+  # Case, clock Hz, SCL Hz, data setup ns, SDA fall delay ns, SCL rise delay ns,
+  # and optionally g_single_controller, which is false when omitted.
   $robustCases = @(
     "0 50000000 400000 100 0 0"
     "0 10000000 100000 100 0 0"
@@ -366,10 +367,22 @@ try {
     "6 50000000 400000 100 20 50"
     "6 50000000 400000 100 200 50"
     "6 50000000 400000 100 300 50"
+    "2 10000000 100000 100 0 0 true"
+    "3 10000000 100000 100 0 0 true"
+    "4 2000000 200000 100 0 0 true"
+    "5 1666667 200000 100 0 0 true"
+    "6 50000000 400000 100 300 50 true"
+    "7 10000000 200000 100 0 0 true"
+    "8 10000000 200000 100 0 0 true"
+    "9 10000000 200000 100 0 0 true"
     # End of robustness cases
   )
   for ($index = 0; $index -lt $robustCases.Count; $index++) {
     $fields = $robustCases[$index] -split " "
+    $single = "false"
+    if ($fields.Count -gt 6) {
+      $single = $fields[6]
+    }
     Write-Host "Running robustness case $($robustCases[$index])"
     Invoke-GhdlWithMarker `
       -Marker $robustMarker `
@@ -385,6 +398,7 @@ try {
         "-gg_data_setup_ns=$($fields[3])",
         "-gg_sda_fall_ns=$($fields[4])",
         "-gg_scl_rise_ns=$($fields[5])",
+        "-gg_single_controller=$single",
         "--assert-level=error",
         "--stop-time=$StopTime"
       )
@@ -436,11 +450,15 @@ try {
       "--stop-time=$StopTime"
     )
 
-  # Clock Hz, SCL Hz, and whether a sequencer issues the commands.
+  # Clock Hz, SCL Hz, whether a sequencer issues the commands, and
+  # g_single_controller.
   $recoveryConfigs = @(
-    "10000000 400000 false"
-    "50000000 100000 false"
-    "10000000 400000 true"
+    "10000000 400000 false false"
+    "50000000 100000 false false"
+    "10000000 400000 true false"
+    "10000000 400000 false true"
+    "50000000 100000 false true"
+    "10000000 400000 true true"
   )
   for ($index = 0; $index -lt $recoveryConfigs.Count; $index++) {
     $fields = $recoveryConfigs[$index] -split " "
@@ -456,6 +474,7 @@ try {
           "tb_lm_i2c_recovery",
           "-gg_case=$recoveryCase",
           "-gg_sequencer=$($fields[2])",
+          "-gg_single_controller=$($fields[3])",
           "-gg_clk_freq_hz=$($fields[0])",
           "-gg_i2c_freq_hz=$($fields[1])",
           "--assert-level=error",
