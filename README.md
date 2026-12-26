@@ -1441,11 +1441,15 @@ Both runners:
 - repeat directed bus-free qualification, START/STOP detection, and early
   SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock
   phases, including the exact controller clock limits;
+- apply an SDA pulse across the repeated-START setup interval for both values of
+  `g_single_controller`;
 - run the documented disturbance, recovery, and missing-STOP cases with one
   controller and a real target, alone and with the sequencer, for both values
   of `g_single_controller`;
 - run two real controllers and one real target with independent clocks at equal
   and different speeds, including the documented multi-controller clock limits;
+- sweep the START request of a second controller in fine steps across the START
+  of the first;
 - execute the sequencer against independent byte-command expectations and
   on a resolved bus with a real controller and two real targets;
 - exercise sequencer reset, polling deadlines, results under backpressure,
