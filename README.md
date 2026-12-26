@@ -91,7 +91,9 @@ procedure that the application must provide.
    use only IEEE libraries, and require no generated IP wrapper, package
    manager, vendor primitive, external RTL, or support package.
 2. Set the required `g_clk_freq_hz` generic and, if needed, override
-   `g_i2c_freq_hz` from its 100 kHz default. See
+   `g_i2c_freq_hz` from its 100 kHz default. If `lm_i2c_master` is the only
+   controller that can ever drive the bus, also set
+   [`g_single_controller => true`](#single-controller-bus). See
    [Controller and target generics](#controller-and-target-generics) for the
    supported combinations and target clock requirements.
 3. Connect SCL and SDA as open-drain signals. For `scl_low_o` and `sda_low_o`,
@@ -216,9 +218,12 @@ procedure that the application must provide.
    the actual FPGA system clock and share `clk_i` and `rst_n_i`. At the board
    top level, connect the controller to the resolved open-drain pads with
    external pull-ups. Follow the [bus-free policy](#ownership-and-bus-free-behavior)
-   when setting `bus_assume_free_i`. The sequencer starts on reset release.
-   Use `cfg_done_o` and `done_o` to observe completion, and `error_o` and
-   `error_pc_o` to diagnose failure.
+   when setting `bus_assume_free_i`. The example sets
+   `g_single_controller => true`; change it to `false` if any other controller
+   [can drive the bus](#single-controller-bus). The sequencer starts on reset
+   release. Use `cfg_done_o` and `done_o` to observe completion, and `error_o` and
+   `error_pc_o` to diagnose failure. Supervise `bus_busy_o` with a
+   [watchdog](#recovery-procedure).
 
 ## Repository layout
 
@@ -254,8 +259,9 @@ procedure that the application must provide.
 ## Controller and target generics
 
 ```vhdl
-g_clk_freq_hz : positive;
-g_i2c_freq_hz : positive := 100_000
+g_clk_freq_hz       : positive;
+g_i2c_freq_hz       : positive := 100_000;
+g_single_controller : boolean  := false  -- lm_i2c_master only
 ```
 
 `g_clk_freq_hz` is required and must be at least eight times
@@ -265,6 +271,11 @@ combinations fail an assertion.
 For `lm_i2c_master`, `g_i2c_freq_hz` is the requested maximum generated SCL
 frequency. For `lm_i2c_target`, it is the maximum expected external SCL
 frequency; a slower external controller is supported without reconfiguration.
+
+`g_single_controller` states that no other controller can ever drive the bus.
+Set it to `true` only under the conditions of
+[single-controller bus](#single-controller-bus). It does not change the clock
+limits.
 
 The controller recognizes START and STOP only when two consecutive synchronized
 SCL samples are HIGH, so that a legal SDA update shortly before an SCL rise is
@@ -294,7 +305,7 @@ minimum and `8 * g_i2c_freq_hz`. For example, 400 kHz requires at least
 | --- | --- | --- |
 | `clk_i` | input | system clock |
 | `rst_n_i` | input | active-low synchronous reset |
-| `bus_assume_free_i` | input | Permit the initial HIGH+tBUF bus-free qualification after reset without an observed STOP. |
+| `bus_assume_free_i` | input | Permit HIGH+tBUF bus-free qualification without an observed STOP: only the initial one after reset, or every one with `g_single_controller = true`. |
 | `cmd_valid_i` | input | command fields are valid |
 | `cmd_ready_o` | output | command can be accepted |
 | `cmd_start_i` | input | prepend START or repeated START |
@@ -532,14 +543,16 @@ The core qualifies the bus free after tBUF only when either:
 - it observes a real STOP on synchronized SCL and SDA; or
 - `bus_assume_free_i = '1'`, no transfer is known to have started since reset
   or the last observed STOP, and synchronized SCL and SDA remain continuously
-  HIGH for the complete mode-specific tBUF interval.
+  HIGH for the complete mode-specific tBUF interval. With
+  `g_single_controller = true`, the condition on earlier transfers is dropped.
 
-The assumption serves the initial qualification after reset. An observed START
-from another controller, or local ownership of the bus, revokes it. From then
-on only a real STOP followed by tBUF frees the bus, however long a logic-one
-HIGH phase lasts. A LOW level is not a START and does not revoke the
-assumption: a bus that is LOW at reset release, or that sees an isolated SCL
-LOW pulse while idle, qualifies once both lines have been HIGH for tBUF.
+With `g_single_controller = false`, the default, the assumption serves the
+initial qualification after reset. An observed START from another controller,
+or local ownership of the bus, revokes it. From then on only a real STOP
+followed by tBUF frees the bus, however long a logic-one HIGH phase lasts. A
+LOW level is not a START and does not revoke the assumption: a bus that is LOW
+at reset release, or that sees an isolated SCL LOW pulse while idle, qualifies
+once both lines have been HIGH for tBUF.
 
 `bus_assume_free_i` must be static or synchronous to `clk_i`. It is sampled
 directly and is not synchronized inside the core.
@@ -552,10 +565,11 @@ in the middle of a foreign transfer whose current SCL and SDA levels are both
 HIGH. Assertion while either line is LOW never qualifies the bus, and reset
 always clears an earlier qualification.
 
-A transfer that ends without a STOP keeps `bus_busy_o = '1'` even with
-`bus_assume_free_i = '1'`. This happens when another controller is reset in
-mid-transfer, and after some disturbances on a bus without other controllers.
-See [bus disturbances and recovery](#bus-disturbances-and-recovery).
+With `g_single_controller = false`, a transfer that ends without a STOP keeps
+`bus_busy_o = '1'` even with `bus_assume_free_i = '1'`. This happens when
+another controller is reset in mid-transfer, and after some disturbances on a
+bus without other controllers. See [bus disturbances and
+recovery](#bus-disturbances-and-recovery).
 
 For an accepted command with `cmd_start_i = '1'`:
 
@@ -564,8 +578,9 @@ For an accepted command with `cmd_start_i = '1'`:
 - with local ownership, the core generates a repeated START after a complete
   tLOW preparation interval.
 
-The waiting command keeps `cmd_ready_o` low and `busy_o` high. It never pulls
-SDA low in the middle of another controller's transfer. Two controllers that
+The waiting command keeps `cmd_ready_o` low and `busy_o` high. With
+`g_single_controller = false`, it never pulls SDA low in the middle of another
+controller's transfer. Two controllers that
 request a free bus at nearly the same time can both generate START, and
 [arbitration](#clock-stretching-and-arbitration) then selects one.
 
@@ -575,6 +590,27 @@ there is no ownership, the command produces a deterministic
 
 Ownership begins when this core successfully generates START and ends when it
 generates STOP, loses arbitration, or is reset.
+
+### Single-controller bus
+
+The core cannot find out whether other controllers exist; the integrator can.
+Set `g_single_controller => true` only when this core is the only controller
+that can ever drive the bus. An observed START or local ownership then does not
+revoke `bus_assume_free_i`. With `bus_assume_free_i = '1'`, the bus qualifies
+free whenever SCL and SDA have been HIGH for tBUF, so a
+[disturbance](#bus-disturbances-and-recovery) mistaken for a START cannot block
+the controller. This is the qualification of versions before 0.2.1. With
+`bus_assume_free_i = '0'`, the generic has no effect.
+
+**Do not set `true` on a bus with more than one controller.** During another
+controller's logic-one HIGH phase longer than tBUF, the core would take the bus
+as free, generate START, and interrupt that transfer. Count every device that
+can act as a controller, including processors, board-management controllers, and
+debug adapters on a service connector. The core does not detect a wrong
+setting. When in doubt, keep `false`.
+
+STOP detection, clock synchronization, arbitration checks, and the STOP-only
+margin are the same for both values.
 
 ## Clock stretching and arbitration
 
@@ -592,7 +628,9 @@ low, the core:
 3. produces one stable response with `rsp_arb_lost_o = '1'`;
 4. does not generate STOP;
 5. keeps physical `bus_busy_o` asserted until the winning controller issues a
-   real STOP and the bus is subsequently qualified free.
+   real STOP and the bus is subsequently qualified free. With
+   `g_single_controller = true` there is no winning controller, and the
+   [single-controller](#single-controller-bus) rule applies.
 
 Automatic arbitration retry is intentionally left to the caller.
 
@@ -640,47 +678,57 @@ the I/O buffers or externally where such disturbances are possible.
 The core cannot tell a disturbance from another controller. On a bus without
 other controllers, SDA pulled LOW while the core transmits a one is reported as
 arbitration loss, and an SDA fall while SCL is HIGH counts as a START. What
-follows depends on how the lines return HIGH, with `bus_assume_free_i = '1'`:
+follows depends on how the lines return HIGH and on `g_single_controller`. With
+`bus_assume_free_i = '1'`:
 
-| Bus after the disturbance | `bus_busy_o` | Controller alone | With the sequencer |
-| --- | --- | --- | --- |
-| SDA rose while SCL was HIGH. This is a STOP for the core. | falls after tBUF | The next command proceeds. | A reported loss is terminal. Reset is required. |
-| Both lines are HIGH, but SDA rose while SCL was LOW or together with it. No STOP was visible. | stays high | The next START waits indefinitely. Reset is sufficient. | Reset is required and sufficient. |
-| A target holds SDA LOW, for example after an extra SCL pulse. | stays high | The next START waits indefinitely. Controller reset is not sufficient. | Controller and sequencer reset is not sufficient. |
+| Bus after the disturbance | `g_single_controller = false` | `g_single_controller = true` |
+| --- | --- | --- |
+| SDA rose while SCL was HIGH. This is a STOP for the core. | The bus qualifies free after tBUF. The next command proceeds. | Same. |
+| Both lines are HIGH, but SDA rose while SCL was LOW or together with it. No STOP was visible. | `bus_busy_o` stays high and the next START waits indefinitely. A controller reset or a STOP on the bus is required. | The bus qualifies free once both lines have been HIGH for tBUF. The next command proceeds without reset. |
+| A target holds SDA LOW, for example after an extra SCL pulse. | `bus_busy_o` stays high and the next START waits indefinitely. A controller reset is not sufficient. | Same. |
 
 The second row also applies when no arbitration loss is reported:
 
-- A disturbance on an idle bus produces no response and no error. The next
-  START command is accepted and then waits, with `busy_o = '1'`,
-  `bus_busy_o = '1'`, `cmd_ready_o = '0'`, and `rsp_valid_o = '0'`.
+- A disturbance on an idle bus produces no response and no error.
 - A LOW pulse on SCL while the core prepares its STOP makes it release SDA with
   SCL LOW. That command still reports [success](#stop-completion).
 
-The sequencer reports a loss with `error_o = '1'` and `err_arb_lost`. While a
-START command waits, it only keeps `busy_o = '1'` with `error_o = '0'`. A
-`WAIT_UNTIL` timeout does not end that wait.
+A START command that waits for the bus has been accepted. It keeps
+`busy_o = '1'`, `bus_busy_o = '1'`, `cmd_ready_o = '0'`, and
+`rsp_valid_o = '0'`.
 
-This is a consequence of never using a bus that may belong to another
-controller. Versions before 0.2.1 resumed in the second row as soon as both
-lines had been HIGH for tBUF, which could also interrupt another controller's
-transfer.
+With the sequencer:
+
+- A reported loss is terminal for both values of the generic, with
+  `error_o = '1'` and `err_arb_lost`. With `true` the bus becomes free without
+  a reset, but the program continues only after the sequencer and its
+  controller are reset.
+- If no loss is reported, the program continues by itself with `true`. With
+  `false` it waits with `busy_o = '1'` and `error_o = '0'`. A `WAIT_UNTIL`
+  timeout does not end that wait.
+
+With `false`, the wait is a consequence of never using a bus that may belong to
+another controller. Versions before 0.2.1 behaved as `true` does in this table.
 
 ### Recovery procedure
 
-The core has no timeout. The application must detect the condition and recover:
+The core has no timeout on a busy bus, for either value of the generic. Use an
+external watchdog on `bus_busy_o`:
 
-1. Monitor `bus_busy_o`. Suspect a blocked bus when it stays high longer than
-   the longest transfer and clock stretching expected in the system, or when
-   arbitration loss is reported on a bus without other controllers. The
-   sequencer example leaves `bus_busy_o` open; connect it for this purpose.
-2. If SDA is LOW, release the target first. Reset or power-cycle it, or hold
-   the controller in reset while external open-drain logic sends SCL pulses
-   until SDA is HIGH, normally at most nine, and then a STOP. Observe the bus
-   timing limits.
-3. With both lines HIGH, assert `rst_n_i` low on at least one rising `clk_i`
-   edge with `bus_assume_free_i = '1'`. Reset the sequencer and its controller
-   together. The sequencer restarts from instruction zero and repeats every
-   write.
+1. Restart the watchdog whenever `bus_busy_o = '0'`, and sample it on every
+   rising `clk_i` edge. Between consecutive transfers it can be low for a single
+   cycle. Set the limit above the longest transfer, from START to STOP and
+   including clock stretching, of any controller on the bus. The sequencer
+   example provides `bus_busy_o` for this purpose.
+2. When the watchdog expires with both lines HIGH, assert `rst_n_i` low on at
+   least one rising `clk_i` edge with `bus_assume_free_i = '1'`. Reset the
+   sequencer and its controller together. The sequencer restarts from
+   instruction zero and repeats every write.
+3. If SDA is LOW, resetting the controller is not sufficient. Release the
+   target first: reset or power-cycle it, or hold the controller in reset while
+   external open-drain logic sends SCL pulses until SDA is HIGH, normally at
+   most nine, and then a STOP. Observe the bus timing limits. Then continue
+   with step 2.
 4. Repeat the interrupted transfer. The target may have acted on part of it.
 
 With `bus_assume_free_i = '0'`, reset does not free the bus. Only a STOP on the
@@ -703,11 +751,16 @@ bus. No STOP appears when:
   of the same transfer. This is one of the undefined combinations listed under
   [clock synchronization](#clock-synchronization).
 
-In these cases `bus_busy_o` stays high after the response, and the next START
-waits for a STOP. The sequencer reports `done_o` or advances to its next
-instruction in the same way. Where the distinction matters, on a bus without
-other controllers, wait for `bus_busy_o = '0'` before treating the transfer as
-closed. It falls about tBUF after a STOP.
+The sequencer reports `done_o` or advances to its next instruction in the same
+way. In these cases, with `g_single_controller = false`, `bus_busy_o` stays high
+after the response and the next START waits for a STOP. Where the distinction
+matters, on a bus without other controllers, wait for `bus_busy_o = '0'` before
+treating the transfer as closed. It falls about tBUF after a STOP.
+
+With `g_single_controller = true` and `bus_assume_free_i = '1'`,
+`bus_busy_o = '0'` shows only that both lines have been HIGH for tBUF. The
+target may not have seen a STOP. It then stays in the old transfer until the
+next START.
 
 ## Transfer examples
 
@@ -809,15 +862,17 @@ publish periodic register reads from a static program. The sequencer issues
 byte commands to one `lm_i2c_master`. The controller owns all bus timing,
 START/STOP generation, arbitration, and clock stretching. Give the
 sequencer exclusive use of the controller while `busy_o` is high, including
-between transactions. Set `bus_assume_free_i` on the controller according to
-the [bus-free policy](#ownership-and-bus-free-behavior).
+between transactions. Set `bus_assume_free_i` and `g_single_controller` on the
+controller according to the [bus-free policy](#ownership-and-bus-free-behavior).
 
 Analyze `src/lm_i2c_seq_pkg.vhd` before `src/lm_i2c_sequencer.vhd` and your
 program package. For the complete example, also analyze
 `src/lm_i2c_master.vhd` and `examples/sequencer/example_program_pkg.vhd`
 before `examples/sequencer/example_sequencer.vhd`. The example exposes the
-controller's open-drain drive enables and resolved pad inputs. GHDL analyzes
-and synthesizes the concrete example using VHDL-93.
+controller's open-drain drive enables, resolved pad inputs, and `bus_busy_o`.
+It sets `g_single_controller => true`, which is valid only if no other
+controller can drive the bus. GHDL analyzes and synthesizes the concrete example
+using VHDL-93.
 
 ### Sequencer generics and ports
 
@@ -1315,8 +1370,12 @@ The repository does not implement:
 - target register maps, RAM, automatic register pointers, or deep FIFOs;
 - interrupts or AXI, Wishbone, or APB interfaces;
 - stretch timeouts, stuck-bus recovery, or automatic controller retry;
-- detection of a bus left without a STOP, which blocks the controller until a
-  STOP or the [recovery procedure](#recovery-procedure);
+- a timeout on a busy bus. Supervise `bus_busy_o` with an external
+  [watchdog](#recovery-procedure). When a target holds SDA LOW, resetting the
+  controller is not sufficient: the target must be released first;
+- detection of a bus left without a STOP, which blocks a controller with
+  `g_single_controller = false` until a STOP or a reset;
+- detection of other controllers when `g_single_controller = true`;
 - a check that the controller's own [STOP](#stop-completion) appeared on the
   bus;
 - controller behavior inside `lm_i2c_target`.
@@ -1356,7 +1415,8 @@ Both runners:
   SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock
   phases, including the exact controller clock limits;
 - run the documented disturbance, recovery, and missing-STOP cases with one
-  controller and a real target, alone and with the sequencer;
+  controller and a real target, alone and with the sequencer, for both values
+  of `g_single_controller`;
 - run two real controllers and one real target with independent clocks at equal
   and different speeds, including the documented multi-controller clock limits;
 - execute the sequencer against independent byte-command expectations and

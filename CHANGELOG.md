@@ -36,17 +36,23 @@ unreleased changes under the heading below.
   detection could not support without missing a minimum-setup STOP. This
   affects requests above 100 kHz and below about 208.3 kHz, and requests up to
   31.25 kHz.
-- Controller: a disturbance that leaves the bus without a visible STOP now
-  blocks the controller until a STOP or a reset, on a single-controller bus and
-  with `bus_assume_free_i = '1'` as well. v0.2.0 resumed once both lines had
-  been HIGH for tBUF. This is a consequence of the START fix above. It can
-  follow a reported arbitration loss, a disturbance on an idle bus, or an SCL
-  LOW pulse during STOP. In the last two cases there is no error response, and
-  a sequencer with a pending command stays busy without an error. An application that only retried
-  after such a disturbance must now also reset the controller. The recovery
-  procedure is in the README.
+- Controller: with the default `g_single_controller = false`, a disturbance that
+  leaves the bus without a visible STOP now blocks the controller until a STOP
+  or a reset, even with `bus_assume_free_i = '1'`. v0.2.0 resumed once both
+  lines had been HIGH for tBUF. This is a consequence of the START fix above.
+  It can follow a reported arbitration loss, a disturbance on an idle bus, or
+  an SCL LOW pulse during STOP. In the last two cases there is no error
+  response, and a sequencer with a pending command stays busy without an error.
+  **When upgrading a design with a single controller, set
+  `g_single_controller => true` and keep `bus_assume_free_i = '1'` to retain the
+  automatic recovery of v0.2.0.** Never do so if another controller can drive
+  the bus.
+- Sequencer example: the controller uses `g_single_controller => true`, and the
+  new `bus_busy_o` output makes a blocked bus observable.
 - README: documented recovery after bus disturbances, including a target that
-  holds SDA LOW, where resetting the controller alone was never sufficient.
+  holds SDA LOW, where resetting the controller alone was never sufficient. The
+  core has no timeout on a busy bus; an external watchdog on `bus_busy_o` is
+  recommended.
 - README: corrected the statement that a response confirms STOP. The controller
   can report success without its own STOP on the bus. The behavior itself is
   the same as in v0.2.0.
@@ -57,11 +63,16 @@ unreleased changes under the heading below.
 
 ### Added
 
+- Controller generic `g_single_controller`, default `false`. With `true`, an
+  observed START or local ownership does not revoke `bus_assume_free_i`, and
+  the bus qualifies free whenever both lines have been HIGH for tBUF. It is
+  allowed only when no other controller can drive the bus. The other controller
+  fixes of this release apply to both values.
 - Directed controller robustness, two-controller, weak pull-up, and disturbance
   recovery regressions in the Bash and PowerShell runners.
 
-The ports and generic names of all cores, the target, the sequencer, and the
-JSON generator are unchanged.
+The ports of all cores, the existing generics, the target, the sequencer, and
+the JSON generator are unchanged.
 
 ## 0.2.0 - 2026-12-03
 
