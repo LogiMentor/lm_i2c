@@ -53,7 +53,9 @@ repository.
 - resolved-bus passive timing monitor and Bash/PowerShell regressions
 
 The core has no clock-stretch timeout and does not implement automatic retry or
-stuck-bus recovery.
+stuck-bus recovery. See
+[bus disturbances and recovery](#bus-disturbances-and-recovery) for the
+procedure that the application must provide.
 
 ## Contents
 
@@ -66,6 +68,7 @@ stuck-bus recovery.
 - [Ownership and bus-free behavior](#ownership-and-bus-free-behavior)
 - [Clock stretching and arbitration](#clock-stretching-and-arbitration)
   - [Clock synchronization](#clock-synchronization)
+- [Bus disturbances and recovery](#bus-disturbances-and-recovery)
 - [Transfer examples](#transfer-examples)
 - [Target application examples](#target-application-examples)
 - [Autonomous I2C sequencer](#autonomous-i2c-sequencer)
@@ -235,6 +238,7 @@ stuck-bus recovery.
 | `sim/tb_lm_i2c_master_robust.vhd` | Directed controller robustness cases across system-clock phases |
 | `sim/tb_lm_i2c_multi.vhd` | Two controllers and one target on one bus with independent clocks |
 | `sim/tb_lm_i2c_pullup.vhd` | Documented pad connection with weak `'H'` pull-ups |
+| `sim/tb_lm_i2c_recovery.vhd` | Bus disturbances and recovery with one controller, alone and with the sequencer |
 | `sim/tb_lm_i2c_target.vhd` | Target functional, timing, and controller integration regression |
 | `sim/tb_lm_i2c_target_reset.vhd` | Target reset-abort phase regression |
 | `sim/tb_lm_i2c_target_invalid.vhd` | Target expected-failure generic checks |
@@ -550,9 +554,8 @@ always clears an earlier qualification.
 
 A transfer that ends without a STOP keeps `bus_busy_o = '1'` even with
 `bus_assume_free_i = '1'`. This happens when another controller is reset in
-mid-transfer, or when a disturbance makes this core report arbitration loss on
-a bus without other controllers. Recovery then requires a STOP on the bus or a
-reset of this core.
+mid-transfer, and after some disturbances on a bus without other controllers.
+See [bus disturbances and recovery](#bus-disturbances-and-recovery).
 
 For an accepted command with `cmd_start_i = '1'`:
 
@@ -632,6 +635,80 @@ during a HIGH phase ends that phase, on a single-controller bus as well. The
 target can then see additional or shortened clock pulses. Provide filtering in
 the I/O buffers or externally where such disturbances are possible.
 
+## Bus disturbances and recovery
+
+The core cannot tell a disturbance from another controller. On a bus without
+other controllers, SDA pulled LOW while the core transmits a one is reported as
+arbitration loss, and an SDA fall while SCL is HIGH counts as a START. What
+follows depends on how the lines return HIGH, with `bus_assume_free_i = '1'`:
+
+| Bus after the disturbance | `bus_busy_o` | Controller alone | With the sequencer |
+| --- | --- | --- | --- |
+| SDA rose while SCL was HIGH. This is a STOP for the core. | falls after tBUF | The next command proceeds. | A reported loss is terminal. Reset is required. |
+| Both lines are HIGH, but SDA rose while SCL was LOW or together with it. No STOP was visible. | stays high | The next START waits indefinitely. Reset is sufficient. | Reset is required and sufficient. |
+| A target holds SDA LOW, for example after an extra SCL pulse. | stays high | The next START waits indefinitely. Controller reset is not sufficient. | Controller and sequencer reset is not sufficient. |
+
+The second row also applies when no arbitration loss is reported:
+
+- A disturbance on an idle bus produces no response and no error. The next
+  START command is accepted and then waits, with `busy_o = '1'`,
+  `bus_busy_o = '1'`, `cmd_ready_o = '0'`, and `rsp_valid_o = '0'`.
+- A LOW pulse on SCL while the core prepares its STOP makes it release SDA with
+  SCL LOW. That command still reports [success](#stop-completion).
+
+The sequencer reports a loss with `error_o = '1'` and `err_arb_lost`. While a
+START command waits, it only keeps `busy_o = '1'` with `error_o = '0'`. A
+`WAIT_UNTIL` timeout does not end that wait.
+
+This is a consequence of never using a bus that may belong to another
+controller. Versions before 0.2.1 resumed in the second row as soon as both
+lines had been HIGH for tBUF, which could also interrupt another controller's
+transfer.
+
+### Recovery procedure
+
+The core has no timeout. The application must detect the condition and recover:
+
+1. Monitor `bus_busy_o`. Suspect a blocked bus when it stays high longer than
+   the longest transfer and clock stretching expected in the system, or when
+   arbitration loss is reported on a bus without other controllers. The
+   sequencer example leaves `bus_busy_o` open; connect it for this purpose.
+2. If SDA is LOW, release the target first. Reset or power-cycle it, or hold
+   the controller in reset while external open-drain logic sends SCL pulses
+   until SDA is HIGH, normally at most nine, and then a STOP. Observe the bus
+   timing limits.
+3. With both lines HIGH, assert `rst_n_i` low on at least one rising `clk_i`
+   edge with `bus_assume_free_i = '1'`. Reset the sequencer and its controller
+   together. The sequencer restarts from instruction zero and repeats every
+   write.
+4. Repeat the interrupted transfer. The target may have acted on part of it.
+
+With `bus_assume_free_i = '0'`, reset does not free the bus. Only a STOP on the
+bus does. On a bus with other controllers, use this procedure only when they
+are all known to be idle, because reset discards the evidence of a transfer in
+progress.
+
+### STOP completion
+
+For a command that appends STOP, and for STOP-only, the core waits for SCL to
+rise, observes tSU;STO, releases SDA, and responds. It does not check that SDA
+rises or that SCL is still HIGH. A response without NACK, arbitration loss, or
+command error therefore confirms the byte, but not that a STOP appeared on the
+bus. No STOP appears when:
+
+- another device holds SDA LOW, or SCL is LOW, when the core releases SDA; or
+- another controller has sent identical bytes and continues with a zero data
+  bit where this core sends STOP. The bus then carries only the other
+  controller's later STOP, and the target receives its additional bytes as part
+  of the same transfer. This is one of the undefined combinations listed under
+  [clock synchronization](#clock-synchronization).
+
+In these cases `bus_busy_o` stays high after the response, and the next START
+waits for a STOP. The sequencer reports `done_o` or advances to its next
+instruction in the same way. Where the distinction matters, on a bus without
+other controllers, wait for `bus_busy_o = '0'` before treating the transfer as
+closed. It falls about tBUF after a STOP.
+
 ## Transfer examples
 
 The caller transmits a 7-bit address as `address[6:0] & direction`. Address
@@ -666,8 +743,9 @@ last, then use `cmd_nack_i = '1'` to NACK the final byte.
 ### NACK recovery
 
 If an address or data write returns `rsp_nack_o = '1'` without an appended
-STOP, submit a command with `cmd_stop_only_i = '1'`. The response confirms
-that STOP completed. No dummy data byte is placed on the bus.
+STOP, submit a command with `cmd_stop_only_i = '1'`. The response reports that
+the core has finished its STOP sequence and released the bus; see
+[STOP completion](#stop-completion). No dummy data byte is placed on the bus.
 
 ## Target application examples
 
@@ -771,7 +849,7 @@ after synchronous reset release.
 
 Commands are held stable until accepted. The sequencer waits for exactly one
 response per command before presenting another. A READ publishes its result
-after receipt of the final byte response and physical STOP. It keeps every
+after the response to the final byte and its appended STOP. It keeps every
 field stable with VALID high until the application accepts it. The sequencer
 holds the current instruction and leaves the bus released while the result is
 pending. VERIFY and WAIT_UNTIL consume values internally.
@@ -866,7 +944,8 @@ A bus error during that transaction takes precedence.
 **The polling deadline cannot bound an outstanding I2C transaction.**
 The controller supports indefinite bus-availability waits and clock
 stretching. If it never responds, the sequencer cannot produce a terminal
-timeout. Reset both cores together if the application needs to abort.
+timeout. Reset both cores together if the application needs to abort, and
+follow the [recovery procedure](#recovery-procedure) if the bus is blocked.
 
 The first periodic pass begins immediately at LOOP_BEGIN. Subsequent
 passes are scheduled start-to-start from the preceding pass's beginning,
@@ -1236,6 +1315,10 @@ The repository does not implement:
 - target register maps, RAM, automatic register pointers, or deep FIFOs;
 - interrupts or AXI, Wishbone, or APB interfaces;
 - stretch timeouts, stuck-bus recovery, or automatic controller retry;
+- detection of a bus left without a STOP, which blocks the controller until a
+  STOP or the [recovery procedure](#recovery-procedure);
+- a check that the controller's own [STOP](#stop-completion) appeared on the
+  bus;
 - controller behavior inside `lm_i2c_target`.
 
 Application-specific address maps, access policy, buffering, and recovery
@@ -1272,6 +1355,8 @@ Both runners:
 - repeat directed bus-free qualification, START/STOP detection, and early
   SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock
   phases, including the exact controller clock limits;
+- run the documented disturbance, recovery, and missing-STOP cases with one
+  controller and a real target, alone and with the sequencer;
 - run two real controllers and one real target with independent clocks at equal
   and different speeds, including the documented multi-controller clock limits;
 - execute the sequencer against independent byte-command expectations and
