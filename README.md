@@ -284,8 +284,9 @@ shorter than the applicable minimum of tSU;STA, tHD;STA, and tSU;STO. The
 resulting absolute minima are 250,001 Hz when `g_i2c_freq_hz <= 100_000` and
 1,666,667 Hz above 100 kHz. The effective lower bound is the greater of the
 applicable absolute minimum and `8 * g_i2c_freq_hz`. The controller rejects a
-slower clock at elaboration, on a single-controller bus as well. A bus with
-several controllers has
+slower clock when simulation starts, at time zero, and in synthesis, on a
+single-controller bus as well. Elaboration alone does not evaluate the
+assertion and accepts the configuration. A bus with several controllers has
 [additional clock requirements](#clock-synchronization).
 
 The target also asserts that the mode-specific minimum LOW time contains enough

@@ -40,8 +40,9 @@ unreleased changes under the heading below.
   and reports `rsp_arb_lost_o`, as v0.2.0 did at the SDA fall. If SDA stays LOW
   for the START hold time or until SCL falls, the core continues with the byte,
   where v0.2.0 reported arbitration loss.
-- Controller: configurations below a minimum system clock are now rejected at
-  elaboration. `g_clk_freq_hz` must be at least 1,666,667 Hz when
+- Controller: configurations below a minimum system clock are now rejected when
+  simulation starts and in synthesis. Elaboration alone does not evaluate the
+  assertion. `g_clk_freq_hz` must be at least 1,666,667 Hz when
   `g_i2c_freq_hz` exceeds 100 kHz, and at least 250,001 Hz otherwise, in
   addition to the 8:1 ratio. v0.2.0 accepted slower clocks, which stable-HIGH
   detection could not support without missing a minimum-setup STOP. This
