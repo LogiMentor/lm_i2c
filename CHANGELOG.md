@@ -7,6 +7,8 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-26
+
 ### Fixed
 
 - Controller: `bus_assume_free_i = '1'` no longer lets a command generate START
@@ -36,6 +38,16 @@ unreleased changes under the heading below.
   31.25 kHz.
 - README: the open-drain pad example converts the returned levels with `to_x01`,
   which simulations with weak `'H'` pull-ups require for both cores.
+- README: documented controller clock limits, multi-controller clock
+  requirements, and sensitivity to LOW pulses on SCL.
+
+### Added
+
+- Directed controller robustness, two-controller, and weak pull-up regressions
+  in the Bash and PowerShell runners.
+
+The ports and generic names of all cores, the target, the sequencer, and the
+JSON generator are unchanged.
 
 ## 0.2.0 - 2026-12-03
 

@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml/badge.svg)](https://github.com/LogiMentor/lm_i2c/actions/workflows/ci.yml)
 
-lm_i2c v0.2.0 supports direct integration of reusable I2C protocol cores and
+lm_i2c v0.2.1 supports direct integration of reusable I2C protocol cores and
 autonomous configuration and monitoring of external I2C devices. The
 sequencer runs a static VHDL program that you can write by hand or generate
 from JSON.
