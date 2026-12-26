@@ -344,6 +344,19 @@ try {
     "9 50000000 100000 100 0 0"
     "9 10000000 100000 100 0 0"
     "9 10000000 200000 100 0 0"
+    "4 1000000 100000 250 0 0"
+    "4 2000000 200000 100 0 0"
+    "4 2000000 200000 440 0 0"
+    "4 4000000 200000 100 0 0"
+    "4 6000000 200000 100 0 0"
+    "4 8000000 200000 100 0 0"
+    "4 10000000 200000 100 0 0"
+    "0 250001 30000 100 0 0"
+    "4 250001 30000 250 0 0"
+    "5 250001 30000 100 0 0"
+    "0 1666667 200000 100 0 0"
+    "4 1666667 200000 100 0 0"
+    "5 1666667 200000 100 0 0"
     # End of robustness cases
   )
   for ($index = 0; $index -lt $robustCases.Count; $index++) {
@@ -483,6 +496,34 @@ try {
       "tb_lm_i2c_master_invalid",
       "-gg_clk_freq_hz=700000",
       "-gg_i2c_freq_hz=100000",
+      "--assert-level=error"
+    )
+
+  # Highest rejected clock in each mode. The robustness cases run the lowest
+  # accepted clock, 1 Hz above, with STOP detection and complete transfers.
+  Invoke-GhdlExpectedFailure `
+    -Expected "system clock is too slow for stable-HIGH START/STOP detection" `
+    -OutputFile (Join-Path $workRoot "invalid-standard-stable-high.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$simWork",
+      "tb_lm_i2c_master_invalid",
+      "-gg_clk_freq_hz=250000",
+      "-gg_i2c_freq_hz=30000",
+      "--assert-level=error"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Expected "system clock is too slow for stable-HIGH START/STOP detection" `
+    -OutputFile (Join-Path $workRoot "invalid-fast-stable-high.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$simWork",
+      "tb_lm_i2c_master_invalid",
+      "-gg_clk_freq_hz=1666666",
+      "-gg_i2c_freq_hz=200000",
       "--assert-level=error"
     )
 

@@ -96,6 +96,18 @@ architecture a_rtl of lm_i2c_master is
     end if;
   end function f_max;
 
+  function f_min (
+    a : positive;
+    b : positive
+  ) return positive is
+  begin
+    if a < b then
+      return a;
+    else
+      return b;
+    end if;
+  end function f_min;
+
   function f_mode_cycles (
     standard_cycles : positive;
     fast_cycles     : positive;
@@ -171,6 +183,10 @@ architecture a_rtl of lm_i2c_master is
     f_max(C_HIGH_CYCLES, C_START_SETUP + C_START_HOLD);
   constant C_REPEAT_SETUP : positive :=
     C_REPEAT_HIGH_CYCLES - C_START_HOLD;
+  constant C_STABLE_HIGH_MIN_CYCLES : positive := f_min(
+    C_START_SETUP,
+    f_min(C_START_HOLD, C_STOP_SETUP)
+  );
   constant C_TIMER_MAX : positive :=
     f_max(
       f_max(C_PERIOD_CYCLES, C_BUF_CYCLES),
@@ -229,6 +245,7 @@ architecture a_rtl of lm_i2c_master is
 
   signal s_scl_meta : std_logic;
   signal s_scl_sync : std_logic;
+  signal s_scl_prev : std_logic;
   signal s_sda_meta : std_logic;
   signal s_sda_sync : std_logic;
   signal s_sda_prev : std_logic;
@@ -252,6 +269,11 @@ begin
 
   assert g_clk_freq_hz / g_i2c_freq_hz >= 8
     report "g_clk_freq_hz must be at least eight times g_i2c_freq_hz"
+    severity failure;
+
+  -- START and STOP detection compares consecutive samples taken with SCL HIGH.
+  assert C_STABLE_HIGH_MIN_CYCLES >= 2
+    report "system clock is too slow for stable-HIGH START/STOP detection"
     severity failure;
 
   assert C_DATA_HOLD > 0
@@ -309,11 +331,14 @@ begin
   -- to have started since reset or the last STOP. A LOW level alone is not a
   -- START and must not revoke the assumption, or a bus that is merely LOW at
   -- reset release would never qualify free. START and STOP detection needs a
-  -- previous sample taken after reset release.
+  -- previous sample taken after reset release, with SCL HIGH in both samples.
+  -- Otherwise a legal SDA update shortly before an SCL rise could be mistaken
+  -- for a bus event.
   proc_bus_status : process(clk_i)
   begin
     if rising_edge(clk_i) then
       if rst_n_i = '0' then
+        s_scl_prev  <= '1';
         s_sda_prev  <= '1';
         s_bus_busy  <= '1';
         s_stop_seen <= '0';
@@ -330,14 +355,14 @@ begin
           s_assume_ok <= '0';
           s_free_cnt <= 0;
         elsif s_sync_ready = 3 and
-              s_scl_sync = '1' and
+              s_scl_prev = '1' and s_scl_sync = '1' and
               s_sda_prev = '1' and s_sda_sync = '0' then
           s_bus_busy  <= '1';
           s_stop_seen <= '0';
           s_assume_ok <= '0';
           s_free_cnt  <= 0;
         elsif s_sync_ready = 3 and
-              s_scl_sync = '1' and
+              s_scl_prev = '1' and s_scl_sync = '1' and
               s_sda_prev = '0' and s_sda_sync = '1' then
           s_bus_busy  <= '1';
           s_stop_seen <= '1';
@@ -361,6 +386,7 @@ begin
           s_bus_busy <= '1';
           s_free_cnt <= 0;
         end if;
+        s_scl_prev <= s_scl_sync;
         s_sda_prev <= s_sda_sync;
       end if;
     end if;

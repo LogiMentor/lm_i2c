@@ -18,6 +18,19 @@ unreleased changes under the heading below.
   so controllers with different requested frequencies no longer report false
   arbitration loss or corrupt the address on the bus. Simultaneous repeated
   STARTs are joined instead of being reported as arbitration loss.
+- Controller: START and STOP are recognized only while SCL is stable HIGH. With
+  a slow system clock, a legal SDA update shortly before an SCL rise could be
+  mistaken for STOP and free a busy bus.
+
+### Changed
+
+- Controller: configurations below a minimum system clock are now rejected at
+  elaboration. `g_clk_freq_hz` must be at least 1,666,667 Hz when
+  `g_i2c_freq_hz` exceeds 100 kHz, and at least 250,001 Hz otherwise, in
+  addition to the 8:1 ratio. v0.2.0 accepted slower clocks, which stable-HIGH
+  detection could not support without missing a minimum-setup STOP. This
+  affects requests above 100 kHz and below about 208.3 kHz, and requests up to
+  31.25 kHz.
 
 ## 0.2.0 - 2026-12-03
 

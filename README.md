@@ -260,6 +260,18 @@ combinations fail an assertion.
 For `lm_i2c_master`, `g_i2c_freq_hz` is the requested maximum generated SCL
 frequency. For `lm_i2c_target`, it is the maximum expected external SCL
 frequency; a slower external controller is supported without reconfiguration.
+
+The controller recognizes START and STOP only when two consecutive synchronized
+SCL samples are HIGH, so that a legal SDA update shortly before an SCL rise is
+not mistaken for a bus event. It asserts that one `clk_i` period is strictly
+shorter than the applicable minimum of tSU;STA, tHD;STA, and tSU;STO. The
+resulting absolute minima are 250,001 Hz when `g_i2c_freq_hz <= 100_000` and
+1,666,667 Hz above 100 kHz. The effective lower bound is the greater of the
+applicable absolute minimum and `8 * g_i2c_freq_hz`. The controller rejects a
+slower clock at elaboration, on a single-controller bus as well. A bus with
+several controllers has
+[additional clock requirements](#clock-synchronization).
+
 The target also asserts that the mode-specific minimum LOW time contains enough
 system-clock cycles for its synchronized stretch-takeover strategy. In
 addition to the 8:1 ratio, the target requires at least five system-clock
@@ -1245,7 +1257,9 @@ Both runners:
 - run slower actual buses at 50 kHz and 10 kHz under a configured 400 kHz
   maximum, and at 25 kHz under a configured 100 kHz maximum;
 - run reset injection through every major controller and target bus phase;
-- repeat directed bus-free qualification cases at ten system-clock phases;
+- repeat directed bus-free qualification, START/STOP detection, and early
+  SCL-fall cases at ten system-clock phases, including the exact controller
+  clock limits;
 - run two real controllers and one real target with independent clocks at equal
   and different speeds, including the documented multi-controller clock limits;
 - execute the sequencer against independent byte-command expectations and

@@ -32,13 +32,33 @@ architecture a_tb of tb_lm_i2c_seq_bus is
   end function f_by_case;
 
   constant C_CLOCK_HZ     : positive := f_by_case(10_000_000, 1_000);
-  constant C_I2C_HZ       : positive := f_by_case(100_000, 100);
+  constant C_I2C_HZ       : positive := 100_000;
+  -- At 1 kHz one sequencer cycle is 1 ms, so the slow cases can place a polling
+  -- deadline on an exact cycle. The master rejects such a clock. It is configured
+  -- for 1 MHz and 100 kHz, which keeps the 10-cycle SCL period.
+  constant C_MASTER_HZ    : positive := f_by_case(10_000_000, 1_000_000);
   constant C_TARGET_HZ    : positive := f_by_case(10_000_000, 1_000_000);
   -- Scale both simulation clocks in the slow cases to fit the runner watchdog.
-  -- Their 1000:1 ratio and every RTL countdown are preserved.
+  -- Their 1000:1 ratio and every sequencer countdown are preserved.
   constant C_PERIOD       : time := f_by_case(100, 100_000) * 1 ns;
   constant C_TARGET_PERIOD : time := 100 ns;
-  constant C_FIRST_RESPONSE : positive := 503;
+  -- Cycles from the first command to the first read response. With master
+  -- generics of 1 kHz and 100 Hz it was 503, because every minimum interval
+  -- rounded up to one cycle. At 1 MHz and 100 kHz the rounded cycles are:
+  --   tBUF 4.7 -> 5, START hold 4, STOP setup 4, data hold 0.3 -> 1,
+  --   LOW 4.7 -> 5 (was 2), LOW after hold 4 (was 1), HIGH 10 - 5 = 5 (was 8),
+  --   repeated-START setup max(5, 5 + 4) - 4 = 5 (was 7).
+  -- The transfer contains one initial tBUF, one START, 36 bit slots, one LOW
+  -- phase after each of 4 bytes, one repeated START, and one STOP:
+  --   tBUF              5 - 1                      =  +4
+  --   START hold        4 - 1                      =  +3
+  --   36 bit slots      36 * ((5 + 5) - (2 + 8))   =   0
+  --   4 byte endings    4 * (5 - 2)                = +12
+  --   repeated START    (5 + 5 + 4) - (2 + 7 + 1)  =  +4
+  --   STOP setup        4 - 1                      =  +3
+  -- Synchronizer and handshake cycles do not depend on the generics, so the
+  -- total is 503 + 26 = 529.
+  constant C_FIRST_RESPONSE : positive := 529;
   constant C_TIGHT_TIMEOUT   : positive := C_FIRST_RESPONSE + 2;
   constant C_MULTI_DEVICE_PROGRAM : t_i2c_program := (
     f_instruction(opcode => op_delay, delay_ms => 1),
@@ -158,7 +178,7 @@ begin
     );
 
   inst_master : entity work.lm_i2c_master
-    generic map (g_clk_freq_hz => C_CLOCK_HZ, g_i2c_freq_hz => C_I2C_HZ)
+    generic map (g_clk_freq_hz => C_MASTER_HZ, g_i2c_freq_hz => C_I2C_HZ)
     port map (
       clk_i => clk_sys, rst_n_i => rst_n, bus_assume_free_i => '1',
       cmd_valid_i => s_cmd_valid, cmd_ready_o => s_cmd_ready,
