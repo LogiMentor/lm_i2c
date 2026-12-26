@@ -69,6 +69,8 @@ unreleased changes under the heading below.
   the same as in v0.2.0.
 - README: the open-drain pad example converts the returned levels with `to_x01`,
   which simulations with weak `'H'` pull-ups require for both cores.
+- README: documented that START and STOP around reset release can be missed, and
+  how long the bus must stay inactive. The behavior is the same as in v0.2.0.
 - README: documented controller clock limits, multi-controller clock
   requirements, and sensitivity to LOW pulses on SCL.
 

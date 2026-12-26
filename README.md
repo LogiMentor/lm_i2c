@@ -565,6 +565,24 @@ in the middle of a foreign transfer whose current SCL and SDA levels are both
 HIGH. Assertion while either line is LOW never qualifies the bus, and reset
 always clears an earlier qualification.
 
+#### Bus activity at reset release
+
+START and STOP are recognized by comparing consecutive samples, and the first
+sample is taken on the first rising `clk_i` edge with `rst_n_i` high. A START or
+STOP that occurs during reset or before that edge is not seen. The bus must
+therefore remain inactive throughout reset and until that edge, which is up to
+one complete `clk_i` period after `rst_n_i` goes high. Allow two periods, because
+an input that changes close to the edge can be resolved one sample later. When an
+event is missed:
+
+| Missed event | `bus_assume_free_i = '0'` | `bus_assume_free_i = '1'` |
+| --- | --- | --- |
+| START of another controller | The bus stays busy until that controller's STOP. | The transfer is unknown to the core. If SCL and SDA then stay HIGH for tBUF, the bus qualifies free and a command can generate START inside that transfer. |
+| STOP of another controller | The bus stays busy until a later STOP. If none follows, a START command waits indefinitely. | The bus qualifies free after both lines have been HIGH for tBUF. |
+
+This is a known limitation. Release reset while the bus is inactive, or tie
+`bus_assume_free_i` low and ensure that a later STOP occurs.
+
 With `g_single_controller = false`, a transfer that ends without a STOP keeps
 `bus_busy_o = '1'` even with `bus_assume_free_i = '1'`. This happens when
 another controller is reset in mid-transfer, and after some disturbances on a
@@ -1379,6 +1397,8 @@ The repository does not implement:
   controller is not sufficient: the target must be released first;
 - detection of a bus left without a STOP, which blocks a controller with
   `g_single_controller = false` until a STOP or a reset;
+- detection of a START or STOP during reset or before the first `clk_i` edge
+  after [reset release](#bus-activity-at-reset-release);
 - detection of other controllers when `g_single_controller = true`;
 - a check that the controller's own [STOP](#stop-completion) appeared on the
   bus;
