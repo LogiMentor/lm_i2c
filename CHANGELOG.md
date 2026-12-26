@@ -21,6 +21,9 @@ unreleased changes under the heading below.
 - Controller: START and STOP are recognized only while SCL is stable HIGH. With
   a slow system clock, a legal SDA update shortly before an SCL rise could be
   mistaken for STOP and free a busy bus.
+- Controller: STOP-only now leaves the same SDA setup margin before releasing
+  SCL as a STOP appended to a byte. A slow SDA fall could previously create an
+  extra START.
 
 ### Changed
 

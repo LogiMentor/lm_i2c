@@ -1194,7 +1194,9 @@ repeat_total  = max(high_cycles,
 
 The controller does not change the next SDA value until the deliberate hold
 interval has elapsed after pulling SCL low. The remainder of tLOW preserves
-the required data setup before SCL is released.
+the required data setup before SCL is released. STOP-only uses the same
+remainder between its SDA-LOW request and the SCL release, which tolerates a
+slow SDA fall.
 
 Repeated START reserves the mode-minimum hold interval and assigns the
 remaining `repeat_total` cycles to setup. Consequently its setup and hold
@@ -1258,8 +1260,8 @@ Both runners:
   maximum, and at 25 kHz under a configured 100 kHz maximum;
 - run reset injection through every major controller and target bus phase;
 - repeat directed bus-free qualification, START/STOP detection, and early
-  SCL-fall cases at ten system-clock phases, including the exact controller
-  clock limits;
+  SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock
+  phases, including the exact controller clock limits;
 - run two real controllers and one real target with independent clocks at equal
   and different speeds, including the documented multi-controller clock limits;
 - execute the sequencer against independent byte-command expectations and

@@ -438,7 +438,7 @@ begin
               elsif cmd_stop_only_i = '1' then
                 s_scl_low <= '1';
                 s_sda_low <= '1';
-                s_timer   <= C_DATA_SETUP - 1;
+                s_timer   <= C_LOW_REMAIN - 1;
                 s_state   <= st_stop_only_low;
               elsif cmd_start_i = '1' and s_owned = '0' then
                 s_scl_low <= '0';
