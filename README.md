@@ -739,9 +739,11 @@ external watchdog on `bus_busy_o`:
 
 1. Restart the watchdog whenever `bus_busy_o = '0'`, and sample it on every
    rising `clk_i` edge. Between consecutive transfers it can be low for a single
-   cycle. Set the limit above the longest transfer, from START to STOP and
-   including clock stretching, of any controller on the bus. The sequencer
-   example provides `bus_busy_o` for this purpose.
+   cycle, or not at all: if another controller generates START after the minimum
+   tBUF, `bus_busy_o` stays high across both transfers. Set the limit above the
+   longest continuous bus occupancy, which can span several consecutive transfers
+   of any controllers and includes clock stretching, not above the longest single
+   transfer. The sequencer example provides `bus_busy_o` for this purpose.
 2. When the watchdog expires with both lines HIGH, assert `rst_n_i` low on at
    least one rising `clk_i` edge with `bus_assume_free_i = '1'`. Reset the
    sequencer and its controller together. The sequencer restarts from
