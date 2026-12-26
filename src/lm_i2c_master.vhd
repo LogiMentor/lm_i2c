@@ -232,6 +232,7 @@ architecture a_rtl of lm_i2c_master is
   signal s_sda_meta : std_logic;
   signal s_sda_sync : std_logic;
   signal s_sda_prev : std_logic;
+  signal s_sda_high : std_logic;
   signal s_sync_ready : natural range 0 to 3;
 
   signal s_bus_busy  : std_logic;
@@ -278,6 +279,10 @@ begin
   bus_busy_o  <= s_bus_busy or s_owned;
   scl_low_o   <= s_scl_low;
   sda_low_o   <= s_sda_low;
+
+  -- SDA as last sampled with SCL HIGH. Another device can change SDA as soon
+  -- as SCL falls, so a HIGH phase that has just ended uses the older sample.
+  s_sda_high <= s_sda_sync when s_scl_sync = '1' else s_sda_prev;
 
   proc_sync_inputs : process(clk_i)
   begin
@@ -361,6 +366,10 @@ begin
     end if;
   end process proc_bus_status;
 
+  -- Clock synchronization: every timed HIGH phase of a START or a bit ends
+  -- when its timer expires or as soon as synchronized SCL falls. The controller
+  -- then holds SCL LOW for its own LOW interval, so contending controllers stay
+  -- on the same bit whatever their requested frequencies are.
   proc_controller : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -436,7 +445,7 @@ begin
             end if;
 
           when st_start_hold =>
-            if s_timer = 0 then
+            if s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_cmd_read = '1' then
                 s_timer <= C_DATA_HOLD - 1;
@@ -459,19 +468,29 @@ begin
 
           when st_rep_wait =>
             if s_scl_sync = '1' then
-              s_timer <= C_REPEAT_SETUP - 1;
-              s_state <= st_rep_setup;
+              if s_sda_sync = '0' then
+                -- SDA was already LOW when SCL rose: another device sends zero.
+                s_scl_low      <= '0';
+                s_sda_low      <= '0';
+                s_owned        <= '0';
+                rsp_arb_lost_o <= '1';
+                rsp_valid_o    <= '1';
+                s_state        <= st_response;
+              else
+                s_timer <= C_REPEAT_SETUP - 1;
+                s_state <= st_rep_setup;
+              end if;
             end if;
 
           when st_rep_setup =>
-            if s_sda_sync = '0' then
-              s_scl_low        <= '0';
-              s_sda_low        <= '0';
-              s_owned          <= '0';
-              rsp_arb_lost_o   <= '1';
-              rsp_valid_o      <= '1';
-              s_state          <= st_response;
-            elsif s_timer = 0 then
+            if s_scl_sync = '0' then
+              -- The HIGH phase ended before START. Prepare it again.
+              s_scl_low <= '1';
+              s_timer   <= C_LOW_CYCLES - 1;
+              s_state   <= st_rep_low;
+            elsif s_sda_sync = '0' or s_timer = 0 then
+              -- SDA falling while SCL stays HIGH is the repeated START of a
+              -- synchronized controller. Join it and arbitrate on the byte.
               s_sda_low <= '1';
               s_timer   <= C_START_HOLD - 1;
               s_state   <= st_rep_hold;
@@ -480,7 +499,7 @@ begin
             end if;
 
           when st_rep_hold =>
-            if s_timer = 0 then
+            if s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_cmd_read = '1' then
                 s_timer <= C_DATA_HOLD - 1;
@@ -521,14 +540,14 @@ begin
             end if;
 
           when st_write_high =>
-            if s_shift(s_bit_index) = '1' and s_sda_sync = '0' then
+            if s_shift(s_bit_index) = '1' and s_sda_high = '0' then
               s_scl_low       <= '0';
               s_sda_low       <= '0';
               s_owned         <= '0';
               rsp_arb_lost_o  <= '1';
               rsp_valid_o     <= '1';
               s_state         <= st_response;
-            elsif s_timer = 0 then
+            elsif s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_bit_index = 0 then
                 s_timer <= C_DATA_HOLD - 1;
@@ -566,8 +585,8 @@ begin
             end if;
 
           when st_wack_high =>
-            if s_timer = 0 then
-              rsp_nack_o <= s_sda_sync;
+            if s_timer = 0 or s_scl_sync = '0' then
+              rsp_nack_o <= s_sda_high;
               s_scl_low  <= '1';
               s_timer    <= C_DATA_HOLD - 1;
               s_state    <= st_wdone_hold;
@@ -626,11 +645,11 @@ begin
             end if;
 
           when st_read_high =>
-            if s_timer = 0 then
-              s_shift(s_bit_index) <= s_sda_sync;
+            if s_timer = 0 or s_scl_sync = '0' then
+              s_shift(s_bit_index) <= s_sda_high;
               s_scl_low            <= '1';
               if s_bit_index = 0 then
-                rsp_data_o <= s_shift(7 downto 1) & s_sda_sync;
+                rsp_data_o <= s_shift(7 downto 1) & s_sda_high;
                 s_timer    <= C_DATA_HOLD - 1;
                 s_state    <= st_rack_hold;
               else
@@ -670,14 +689,14 @@ begin
             end if;
 
           when st_rack_high =>
-            if s_cmd_nack = '1' and s_sda_sync = '0' then
+            if s_cmd_nack = '1' and s_sda_high = '0' then
               s_scl_low       <= '0';
               s_sda_low       <= '0';
               s_owned         <= '0';
               rsp_arb_lost_o  <= '1';
               rsp_valid_o     <= '1';
               s_state         <= st_response;
-            elsif s_timer = 0 then
+            elsif s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               s_timer   <= C_DATA_HOLD - 1;
               s_state   <= st_rdone_hold;

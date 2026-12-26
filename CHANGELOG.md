@@ -13,6 +13,11 @@ unreleased changes under the heading below.
   during another controller's transfer when SCL and SDA stay HIGH longer than
   tBUF. The assumption now covers only the initial qualification after reset.
   An observed START or local ownership requires a real STOP plus tBUF.
+- Controller: SCL HIGH phases are now synchronized with other controllers. A
+  falling SCL ends the current HIGH phase and starts a full local LOW interval,
+  so controllers with different requested frequencies no longer report false
+  arbitration loss or corrupt the address on the bus. Simultaneous repeated
+  STARTs are joined instead of being reported as arbitration loss.
 
 ## 0.2.0 - 2026-12-03
 

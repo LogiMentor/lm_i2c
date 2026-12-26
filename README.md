@@ -42,7 +42,8 @@ repository.
 - target-selected address and direction status without fixed memory behavior
 - explicit local bus ownership and independent physical bus-busy detection
 - indefinite clock stretching in every released-SCL phase
-- multi-controller arbitration-loss detection without an automatic STOP
+- multi-controller clock synchronization and arbitration-loss detection without
+  an automatic STOP
 - conservative 300 ns SCL-fall-to-SDA-change hold
 - active-high drive-low outputs for portable open-drain integration
 - autonomous multi-device configuration, masked verification, and periodic
@@ -64,6 +65,7 @@ stuck-bus recovery.
 - [Target public interface](#target-public-interface)
 - [Ownership and bus-free behavior](#ownership-and-bus-free-behavior)
 - [Clock stretching and arbitration](#clock-stretching-and-arbitration)
+  - [Clock synchronization](#clock-synchronization)
 - [Transfer examples](#transfer-examples)
 - [Target application examples](#target-application-examples)
 - [Autonomous I2C sequencer](#autonomous-i2c-sequencer)
@@ -569,6 +571,45 @@ low, the core:
    real STOP and the bus is subsequently qualified free.
 
 Automatic arbitration retry is intentionally left to the caller.
+
+For a repeated START, SDA that is already LOW when SCL rises means that another
+device is transmitting zero, and the core reports arbitration loss. SDA that
+falls while SCL is HIGH is the repeated START of a synchronized controller.
+The core joins it and arbitrates on the byte that follows.
+
+### Clock synchronization
+
+The controller follows the clock synchronization of UM10204 section 3.1.7.
+When synchronized SCL falls during the HIGH phase of a START, repeated START,
+data bit, or ACK/NACK bit, the core ends that phase, pulls SCL LOW, and starts
+its own complete LOW interval. The bit keeps the SDA value sampled while SCL
+was still HIGH. If SCL falls during the setup interval of a repeated START, the
+core repeats the preparation LOW interval and tries again.
+
+Contending controllers with different requested frequencies therefore advance
+on the same bits. Identical transfers complete in every controller. Otherwise
+only a controller that sends one while another sends zero loses arbitration,
+and the winning transfer is not disturbed. The resulting SCL has the longest
+LOW interval and the shortest HIGH interval of the participants.
+
+On a bus with more than one controller, observe these requirements:
+
+- Three `clk_i` periods must fit in the shortest SCL LOW interval of any other
+  controller, so that this core extends LOW before SCL is released. The
+  resulting minimum `g_clk_freq_hz` is 2,307,693 Hz if any controller uses
+  Fast-mode timing and 638,298 Hz if all of them use Standard-mode timing. The
+  minimum depends on the other controllers rather than on `g_i2c_freq_hz`, so
+  no assertion checks it. It includes no margin for bus transition times;
+  prefer a faster clock.
+- As in UM10204 section 3.1.8, controllers that can contend with identical
+  bytes must not place a repeated START or STOP where another controller
+  sends a data bit, or a STOP where another sends a repeated START. The
+  result is undefined.
+
+The inputs have no spike filter. A LOW pulse on SCL that the core samples
+during a HIGH phase ends that phase, on a single-controller bus as well. The
+target can then see additional or shortened clock pulses. Provide filtering in
+the I/O buffers or externally where such disturbances are possible.
 
 ## Transfer examples
 
@@ -1159,7 +1200,9 @@ and FSM observation before the HIGH timer runs. An asynchronous target release
 can add up to one more `clk_i` cycle depending on its phase relative to the
 system clock. This is a conservative timing model, not an exact-cycle promise.
 Ceiling division and synchronization keep the achieved SCL frequency at or
-below the requested value. Clock stretching reduces it further.
+below the requested value. Clock stretching reduces it further. On a bus with
+other controllers, [clock synchronization](#clock-synchronization) can shorten
+the HIGH interval to that of the fastest participant.
 
 ## Limitations
 
@@ -1203,7 +1246,8 @@ Both runners:
   maximum, and at 25 kHz under a configured 100 kHz maximum;
 - run reset injection through every major controller and target bus phase;
 - repeat directed bus-free qualification cases at ten system-clock phases;
-- run two real controllers and one real target with independent clocks;
+- run two real controllers and one real target with independent clocks at equal
+  and different speeds, including the documented multi-controller clock limits;
 - execute the sequencer against independent byte-command expectations and
   on a resolved bus with a real controller and two real targets;
 - exercise sequencer reset, polling deadlines, results under backpressure,
@@ -1222,6 +1266,11 @@ high, and expected START/STOP counts. The target and competing-controller
 models exercise late legal ACK/read-data changes, repeated-START and STOP-only
 stretching, response backpressure, reset-time bus qualification, physical
 bus-busy protection, and arbitration-loss behavior.
+
+The multi-controller testbench decodes the resolved bus independently and
+compares it with a literal expected sequence. It covers identical transfers,
+differences in the first and last bit, writes, reads, NACK against ACK,
+repeated START, target clock stretching, and restart after the winner's STOP.
 
 The target testbench instantiates the real synthesizable `lm_i2c_master` and
 `lm_i2c_target` on one resolved bus and independently checks both application

@@ -335,6 +335,15 @@ try {
     "3 50000000 400000 100 0 0"
     "3 10000000 100000 100 0 0"
     "3 2000000 200000 100 0 0"
+    "7 50000000 100000 100 0 0"
+    "7 10000000 100000 100 0 0"
+    "7 10000000 200000 100 0 0"
+    "8 50000000 100000 100 0 0"
+    "8 10000000 100000 100 0 0"
+    "8 10000000 200000 100 0 0"
+    "9 50000000 100000 100 0 0"
+    "9 10000000 100000 100 0 0"
+    "9 10000000 200000 100 0 0"
     # End of robustness cases
   )
   for ($index = 0; $index -lt $robustCases.Count; $index++) {
@@ -363,10 +372,16 @@ try {
   $multiConfigs = @(
     "50000000 100000 50000000 100000"
     "10000000 100000 10000000 100000"
+    "10000000 200000 10000000 400000"
+    "10000000 100000 10000000 400000"
+    "10000000 400000 10000000 100000"
+    "50000000 400000 12000000 137000"
+    "2307693 200000 10000000 361000"
+    "640000 50000 10000000 93000"
   )
   for ($index = 0; $index -lt $multiConfigs.Count; $index++) {
     $fields = $multiConfigs[$index] -split " "
-    foreach ($multiCase in @(9)) {
+    foreach ($multiCase in 0..9) {
       Write-Host "Running multi-controller case ${multiCase}: $($multiConfigs[$index])"
       Invoke-GhdlWithMarker `
         -Marker $multiMarker `
