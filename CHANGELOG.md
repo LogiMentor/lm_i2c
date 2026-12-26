@@ -19,11 +19,13 @@ unreleased changes under the heading below.
   synchronized lines are HIGH in the same cycle. The bus-free status lags them
   by one clock period, and with a slow system clock the START could fall inside
   a transfer that another controller had just begun and overwrite its first
-  bit. The synchronizer latency remains.
+  bit. The synchronizer latency remains, so this is excluded only at or above
+  the minimum clock for a shared bus.
 - Controller: SCL HIGH phases are now synchronized with other controllers. A
   falling SCL ends the current HIGH phase and starts a full local LOW interval,
   so controllers with different requested frequencies no longer report false
-  arbitration loss or corrupt the address on the bus. Simultaneous repeated
+  arbitration loss or corrupt the address on the bus, provided that they meet
+  the minimum clock for a shared bus. Simultaneous repeated
   STARTs are joined instead of being reported as arbitration loss.
 - Controller: START and STOP are recognized only while SCL is stable HIGH. With
   a slow system clock, a legal SDA update shortly before an SCL rise could be
@@ -72,8 +74,12 @@ unreleased changes under the heading below.
   which simulations with weak `'H'` pull-ups require for both cores.
 - README: documented that START and STOP around reset release can be missed, and
   how long the bus must stay inactive. The behavior is the same as in v0.2.0.
-- README: documented controller clock limits, multi-controller clock
-  requirements, and sensitivity to LOW pulses on SCL.
+- README: documented controller clock limits and sensitivity to LOW pulses on
+  SCL.
+- README: documented the minimum clock of every controller instance on a shared
+  bus: 3,333,334 Hz if any controller uses Fast-mode timing, even for an
+  instance configured for Standard-mode, and 638,298 Hz otherwise. The core
+  cannot check it. The minima for a single controller are lower.
 
 ### Added
 

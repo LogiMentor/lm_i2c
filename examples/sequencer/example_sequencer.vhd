@@ -92,7 +92,8 @@ begin
     );
 
   -- This controller is the only one on the bus. Set g_single_controller to
-  -- false if any other controller can drive SCL or SDA.
+  -- false if any other controller can drive SCL or SDA, and meet the README
+  -- minimum clock for a shared bus.
   inst_master : entity work.lm_i2c_master
     generic map (
       g_clk_freq_hz       => g_clk_freq_hz,

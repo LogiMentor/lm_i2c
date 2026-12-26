@@ -401,7 +401,9 @@ begin
   -- Clock synchronization: every timed HIGH phase of a START or a bit ends
   -- when its timer expires or as soon as synchronized SCL falls. The controller
   -- then holds SCL LOW for its own LOW interval, so contending controllers stay
-  -- on the same bit whatever their requested frequencies are.
+  -- on the same bit whatever their requested frequencies are. This requires the
+  -- minimum clk_i frequency for a shared bus given in the README, which cannot
+  -- be checked here.
   proc_controller : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -469,7 +471,9 @@ begin
             end if;
 
           when st_wait_free =>
-            -- s_bus_busy lags the sampled lines by one clock period.
+            -- s_bus_busy lags the sampled lines by one clock period. The
+            -- synchronizer latency remains: below the shared-bus minimum clock,
+            -- START can still follow another controller's SCL fall.
             if s_bus_busy = '0' and s_scl_sync = '1' and s_sda_sync = '1' then
               s_sda_low <= '1';
               s_owned   <= '1';

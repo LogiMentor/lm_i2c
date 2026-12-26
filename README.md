@@ -220,7 +220,8 @@ procedure that the application must provide.
    external pull-ups. Follow the [bus-free policy](#ownership-and-bus-free-behavior)
    when setting `bus_assume_free_i`. The example sets
    `g_single_controller => true`; change it to `false` if any other controller
-   [can drive the bus](#single-controller-bus). The sequencer starts on reset
+   [can drive the bus](#single-controller-bus), and meet the
+   [shared-bus clock minimum](#minimum-clock-on-a-shared-bus). The sequencer starts on reset
    release. Use `cfg_done_o` and `done_o` to observe completion, and `error_o` and
    `error_pc_o` to diagnose failure. Supervise `bus_busy_o` with a
    [watchdog](#recovery-procedure).
@@ -286,8 +287,9 @@ resulting absolute minima are 250,001 Hz when `g_i2c_freq_hz <= 100_000` and
 applicable absolute minimum and `8 * g_i2c_freq_hz`. The controller rejects a
 slower clock when simulation starts, at time zero, and in synthesis, on a
 single-controller bus as well. Elaboration alone does not evaluate the
-assertion and accepts the configuration. A bus with several controllers has
-[additional clock requirements](#clock-synchronization).
+assertion and accepts the configuration. These minima are sufficient on a bus
+with a single controller. A bus with several controllers requires a
+[faster clock](#minimum-clock-on-a-shared-bus), which the core cannot check.
 
 The target also asserts that the mode-specific minimum LOW time contains enough
 system-clock cycles for its synchronized stretch-takeover strategy. In
@@ -597,11 +599,17 @@ For an accepted command with `cmd_start_i = '1'`:
 - with local ownership, the core generates a repeated START after a complete
   tLOW preparation interval.
 
-The waiting command keeps `cmd_ready_o` low and `busy_o` high. With
-`g_single_controller = false`, it never pulls SDA low in the middle of another
-controller's transfer. Two controllers that
-request a free bus at nearly the same time can both generate START, and
-[arbitration](#clock-stretching-and-arbitration) then selects one.
+The waiting command keeps `cmd_ready_o` low and `busy_o` high. It does not
+generate START inside another controller's transfer, provided that:
+
+- `g_single_controller = false`;
+- `clk_i` meets the [shared-bus minimum](#minimum-clock-on-a-shared-bus); and
+- the bus was inactive around
+  [reset release](#bus-activity-at-reset-release), or `bus_assume_free_i` is low.
+
+Two controllers that request a free bus at nearly the same time can both
+generate START, and [arbitration](#clock-stretching-and-arbitration) then
+selects one.
 
 A command without `cmd_start_i` is legal only while this core owns the bus. If
 there is no ownership, the command produces a deterministic
@@ -671,25 +679,49 @@ its own complete LOW interval. The bit keeps the SDA value sampled while SCL
 was still HIGH. If SCL falls during the setup interval of a repeated START, the
 core repeats the preparation LOW interval and tries again.
 
-Contending controllers with different requested frequencies therefore advance
-on the same bits. Identical transfers complete in every controller. Otherwise
+When every controller meets the requirements below, contending controllers with
+different requested frequencies therefore advance on the same bits. Identical transfers complete in every controller. Otherwise
 only a controller that sends one while another sends zero loses arbitration,
 and the winning transfer is not disturbed. The resulting SCL has the longest
 LOW interval and the shortest HIGH interval of the participants.
 
 On a bus with more than one controller, observe these requirements:
 
-- Three `clk_i` periods must fit in the shortest SCL LOW interval of any other
-  controller, so that this core extends LOW before SCL is released. The
-  resulting minimum `g_clk_freq_hz` is 2,307,693 Hz if any controller uses
-  Fast-mode timing and 638,298 Hz if all of them use Standard-mode timing. The
-  minimum depends on the other controllers rather than on `g_i2c_freq_hz`, so
-  no assertion checks it. It includes no margin for bus transition times;
-  prefer a faster clock.
+- Every `lm_i2c_master` instance must meet the
+  [minimum clock on a shared bus](#minimum-clock-on-a-shared-bus).
 - As in UM10204 section 3.1.8, controllers that can contend with identical
   bytes must not place a repeated START or STOP where another controller
   sends a data bit, or a STOP where another sends a repeated START. The
   result is undefined.
+
+#### Minimum clock on a shared bus
+
+| Controllers on the bus | Minimum `g_clk_freq_hz` of every `lm_i2c_master` instance |
+| --- | ---: |
+| At least one uses Fast-mode timing | 3,333,334 Hz |
+| All use Standard-mode timing | 638,298 Hz |
+
+The first value also applies to an instance that is itself configured for
+Standard-mode, because the shortest tHD;STA on the bus is what matters. The 8:1
+ratio to `g_i2c_freq_hz` still applies. Two conditions set these values:
+
+- Two `clk_i` periods, the synchronizer latency, must fit in the shortest
+  tHD;STA of any controller on the bus. This sets the Fast-mode value. Below it,
+  a waiting command can generate START after SCL has already fallen in a transfer
+  that another controller has just begun. It can overwrite the first bit, make
+  that controller lose arbitration, or, at still slower clocks, corrupt the byte.
+- Three `clk_i` periods must fit in the shortest SCL LOW interval, so that the
+  core extends LOW before SCL is released. This sets the Standard-mode value.
+
+These are theoretical minima without margin for slow bus edges or input
+metastability. Use a faster clock whenever possible.
+
+The core cannot reject a clock that is too slow for a shared bus, because it
+does not know the other controllers. Its assertions check only the minima for a
+single controller, 250,001 Hz up to 100 kHz and 1,666,667 Hz above, in addition
+to the 8:1 ratio.
+
+#### SCL disturbances
 
 The inputs have no spike filter. A LOW pulse on SCL that the core samples
 during a HIGH phase ends that phase, on a single-controller bus as well. The
@@ -1403,6 +1435,8 @@ The repository does not implement:
 - detection of a START or STOP during reset or before the first `clk_i` edge
   after [reset release](#bus-activity-at-reset-release);
 - detection of other controllers when `g_single_controller = true`;
+- rejection of a clock that is too slow for a
+  [shared bus](#minimum-clock-on-a-shared-bus);
 - a check that the controller's own [STOP](#stop-completion) appeared on the
   bus;
 - controller behavior inside `lm_i2c_target`.
@@ -1447,9 +1481,10 @@ Both runners:
   controller and a real target, alone and with the sequencer, for both values
   of `g_single_controller`;
 - run two real controllers and one real target with independent clocks at equal
-  and different speeds, including the documented multi-controller clock limits;
+  and different speeds;
 - sweep the START request of a second controller in fine steps across the START
-  of the first;
+  of the first, at the exact Fast-mode shared-bus clock minimum and at 640 kHz
+  on a Standard-mode bus;
 - execute the sequencer against independent byte-command expectations and
   on a resolved bus with a real controller and two real targets;
 - exercise sequencer reset, polling deadlines, results under backpressure,
