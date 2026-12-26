@@ -111,6 +111,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-ghdl installs packages without refreshing an index that may be stale.
+      - name: Refresh the apt package index
+        shell: bash
+        run: sudo apt-get update
+
       - name: Set up GHDL
         uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
         with:
@@ -346,6 +351,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-ghdl extracts its archive with unzip, which some runner images lack.
+      - name: Provide unzip for GHDL setup
+        shell: bash
+        run: |
+          if ! command -v unzip; then
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          fi
+          unzip -v
+
       - name: Set up GHDL
         uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
         with:
@@ -374,6 +388,22 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+
+      # setup-ghdl installs packages without refreshing an index that may be stale.
+      - name: Refresh the apt package index
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update
+
+      # setup-ghdl extracts its archive with unzip, which some runner images lack.
+      - name: Provide unzip for GHDL setup
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v unzip; then
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          fi
+          unzip -v
 
       - name: Set up GHDL
         uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
