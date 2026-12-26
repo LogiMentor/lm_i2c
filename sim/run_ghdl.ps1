@@ -219,7 +219,8 @@ try {
     "--std=08",
     "--workdir=$simWork",
     $masterRtl,
-    $targetRtl,
+    $targetRtl
+  ) + $sequencerRtl + @(
     $masterTb,
     $masterResetTb,
     $masterInvalidTb,
@@ -230,7 +231,7 @@ try {
     $targetTb,
     $targetResetTb,
     $targetInvalidTb
-  ) + $sequencerRtl + $sequencerTests)
+  ) + $sequencerTests)
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_master")
   Invoke-Ghdl @(
     "-e",
