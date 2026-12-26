@@ -135,6 +135,7 @@ try {
   $masterRobustTb = Join-Path $PSScriptRoot "tb_lm_i2c_master_robust.vhd"
   $multiTb = Join-Path $PSScriptRoot "tb_lm_i2c_multi.vhd"
   $pullupTb = Join-Path $PSScriptRoot "tb_lm_i2c_pullup.vhd"
+  $recoveryTb = Join-Path $PSScriptRoot "tb_lm_i2c_recovery.vhd"
   $targetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target.vhd"
   $targetResetTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_reset.vhd"
   $targetInvalidTb = Join-Path $PSScriptRoot "tb_lm_i2c_target_invalid.vhd"
@@ -225,6 +226,7 @@ try {
     $masterRobustTb,
     $multiTb,
     $pullupTb,
+    $recoveryTb,
     $targetTb,
     $targetResetTb,
     $targetInvalidTb
@@ -250,6 +252,7 @@ try {
   )
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_multi")
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_pullup")
+  Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_recovery")
   Invoke-Ghdl @("-e", "--std=08", "--workdir=$simWork", "tb_lm_i2c_target")
   Invoke-Ghdl @(
     "-e",
@@ -432,6 +435,34 @@ try {
       "--assert-level=error",
       "--stop-time=$StopTime"
     )
+
+  # Clock Hz, SCL Hz, and whether a sequencer issues the commands.
+  $recoveryConfigs = @(
+    "10000000 400000 false"
+    "50000000 100000 false"
+    "10000000 400000 true"
+  )
+  for ($index = 0; $index -lt $recoveryConfigs.Count; $index++) {
+    $fields = $recoveryConfigs[$index] -split " "
+    foreach ($recoveryCase in 0..7) {
+      Write-Host "Running recovery case ${recoveryCase}: $($recoveryConfigs[$index])"
+      Invoke-GhdlWithMarker `
+        -Marker "lm_i2c recovery self-check passed" `
+        -OutputFile (Join-Path $workRoot "recovery-$index-$recoveryCase.txt") `
+        -Arguments @(
+          "-r",
+          "--std=08",
+          "--workdir=$simWork",
+          "tb_lm_i2c_recovery",
+          "-gg_case=$recoveryCase",
+          "-gg_sequencer=$($fields[2])",
+          "-gg_clk_freq_hz=$($fields[0])",
+          "-gg_i2c_freq_hz=$($fields[1])",
+          "--assert-level=error",
+          "--stop-time=$StopTime"
+        )
+    }
+  }
 
   $targetTestCases = @(
     @{ Clock = 10000000; Maximum = 50000; Actual = 50000 },

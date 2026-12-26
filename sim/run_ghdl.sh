@@ -49,6 +49,7 @@ master_invalid_tb="$script_dir/tb_lm_i2c_master_invalid.vhd"
 master_robust_tb="$script_dir/tb_lm_i2c_master_robust.vhd"
 multi_tb="$script_dir/tb_lm_i2c_multi.vhd"
 pullup_tb="$script_dir/tb_lm_i2c_pullup.vhd"
+recovery_tb="$script_dir/tb_lm_i2c_recovery.vhd"
 target_tb="$script_dir/tb_lm_i2c_target.vhd"
 target_reset_tb="$script_dir/tb_lm_i2c_target_reset.vhd"
 target_invalid_tb="$script_dir/tb_lm_i2c_target_invalid.vhd"
@@ -136,7 +137,7 @@ run_expected_failure() {
 "$ghdl_bin" -a --std=08 --workdir="$sim_work" \
   "$master_rtl" "$target_rtl" "${sequencer_rtl[@]}" \
   "$master_tb" "$master_reset_tb" "$master_invalid_tb" \
-  "$master_robust_tb" "$multi_tb" "$pullup_tb" \
+  "$master_robust_tb" "$multi_tb" "$pullup_tb" "$recovery_tb" \
   "$target_tb" "$target_reset_tb" "$target_invalid_tb" "${sequencer_tests[@]}"
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_reset
@@ -144,6 +145,7 @@ run_expected_failure() {
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_master_robust
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_multi
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_pullup
+"$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_recovery
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_reset
 "$ghdl_bin" -e --std=08 --workdir="$sim_work" tb_lm_i2c_target_invalid
@@ -277,6 +279,30 @@ run_with_marker "lm_i2c weak pull-up self-check passed" \
   "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_pullup \
   --assert-level=error \
   --stop-time="$stop_time"
+
+# Clock Hz, SCL Hz, and whether a sequencer issues the commands.
+recovery_configs=(
+  "10000000 400000 false"
+  "50000000 100000 false"
+  "10000000 400000 true"
+)
+for recovery_index in "${!recovery_configs[@]}"; do
+  read -r clock_hz bus_hz with_sequencer \
+    <<<"${recovery_configs[$recovery_index]}"
+  for recovery_case in {0..7}; do
+    printf 'Running recovery case %s: %s\n' \
+      "$recovery_case" "${recovery_configs[$recovery_index]}"
+    run_with_marker "lm_i2c recovery self-check passed" \
+      "$work_root/recovery-$recovery_index-$recovery_case.txt" \
+      "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_recovery \
+      -gg_case="$recovery_case" \
+      -gg_sequencer="$with_sequencer" \
+      -gg_clk_freq_hz="$clock_hz" \
+      -gg_i2c_freq_hz="$bus_hz" \
+      --assert-level=error \
+      --stop-time="$stop_time"
+  done
+done
 
 config_index=0
 for config in \
