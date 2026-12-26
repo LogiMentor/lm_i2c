@@ -15,6 +15,11 @@ unreleased changes under the heading below.
   during another controller's transfer when SCL and SDA stay HIGH longer than
   tBUF. The assumption now covers only the initial qualification after reset.
   An observed START or local ownership requires a real STOP plus tBUF.
+- Controller: a command waiting for the bus generates START only while both
+  synchronized lines are HIGH in the same cycle. The bus-free status lags them
+  by one clock period, and with a slow system clock the START could fall inside
+  a transfer that another controller had just begun and overwrite its first
+  bit. The synchronizer latency remains.
 - Controller: SCL HIGH phases are now synchronized with other controllers. A
   falling SCL ends the current HIGH phase and starts a full local LOW interval,
   so controllers with different requested frequencies no longer report false

@@ -439,6 +439,34 @@ try {
     }
   }
 
+  # START request of controller 1 swept in steps of tHD;STA / 24.
+  $lateStartConfigs = @(
+    "10000000 400000 4000000 200000"
+    "10000000 400000 3333334 400000"
+    "10000000 100000 640000 50000"
+  )
+  for ($index = 0; $index -lt $lateStartConfigs.Count; $index++) {
+    $fields = $lateStartConfigs[$index] -split " "
+    Write-Host "Running multi-controller case 10: $($lateStartConfigs[$index])"
+    Invoke-GhdlWithMarker `
+      -Marker $multiMarker `
+      -OutputFile (Join-Path $workRoot "multi-late-$index.txt") `
+      -Arguments @(
+        "-r",
+        "--std=08",
+        "--workdir=$simWork",
+        "tb_lm_i2c_multi",
+        "-gg_case=10",
+        "-gg_clk_0_hz=$($fields[0])",
+        "-gg_i2c_0_hz=$($fields[1])",
+        "-gg_clk_1_hz=$($fields[2])",
+        "-gg_i2c_1_hz=$($fields[3])",
+        "-gg_iterations=72",
+        "--assert-level=error",
+        "--stop-time=$StopTime"
+      )
+  }
+
   Invoke-GhdlWithMarker `
     -Marker "lm_i2c weak pull-up self-check passed" `
     -OutputFile (Join-Path $workRoot "pullup.txt") `

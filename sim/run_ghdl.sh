@@ -284,6 +284,29 @@ for multi_index in "${!multi_configs[@]}"; do
   done
 done
 
+# START request of controller 1 swept in steps of tHD;STA / 24.
+late_start_configs=(
+  "10000000 400000 4000000 200000"
+  "10000000 400000 3333334 400000"
+  "10000000 100000 640000 50000"
+)
+for late_index in "${!late_start_configs[@]}"; do
+  read -r clock_0_hz bus_0_hz clock_1_hz bus_1_hz \
+    <<<"${late_start_configs[$late_index]}"
+  printf 'Running multi-controller case 10: %s\n' \
+    "${late_start_configs[$late_index]}"
+  run_with_marker "$multi_marker" "$work_root/multi-late-$late_index.txt" \
+    "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_multi \
+    -gg_case=10 \
+    -gg_clk_0_hz="$clock_0_hz" \
+    -gg_i2c_0_hz="$bus_0_hz" \
+    -gg_clk_1_hz="$clock_1_hz" \
+    -gg_i2c_1_hz="$bus_1_hz" \
+    -gg_iterations=72 \
+    --assert-level=error \
+    --stop-time="$stop_time"
+done
+
 run_with_marker "lm_i2c weak pull-up self-check passed" \
   "$work_root/pullup.txt" \
   "$ghdl_bin" -r --std=08 --workdir="$sim_work" tb_lm_i2c_pullup \

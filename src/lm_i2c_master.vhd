@@ -468,7 +468,8 @@ begin
             end if;
 
           when st_wait_free =>
-            if s_bus_busy = '0' then
+            -- s_bus_busy lags the sampled lines by one clock period.
+            if s_bus_busy = '0' and s_scl_sync = '1' and s_sda_sync = '1' then
               s_sda_low <= '1';
               s_owned   <= '1';
               s_timer   <= C_START_HOLD - 1;

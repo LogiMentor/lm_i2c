@@ -23,6 +23,7 @@
 --   7 : repeated START followed by different address bytes
 --   8 : identical writes with target clock stretching
 --   9 : START requests staggered by 100 ns to 900 ns
+--  10 : START request of controller 1 swept across the START of controller 0
 -------------------------------------------------------------------------------
 -- Copyright 2026 LogiMentor Srl
 -- SPDX-License-Identifier: Apache-2.0
@@ -101,7 +102,7 @@ architecture a_tb of tb_lm_i2c_multi is
     case g_case is
       when 0 =>
         return C_WRITE_35;
-      when 1 =>
+      when 1 | 10 =>
         if index = 0 then
           return (0 => f_write(x"A4", start => '1', stop => '1', rsp_nack => '1'));
         end if;
@@ -141,7 +142,7 @@ architecture a_tb of tb_lm_i2c_multi is
   begin
     case g_case is
       when 0      => return "S24a35aP";
-      when 1      => return "S24a35aPSA4nP";
+      when 1 | 10 => return "S24a35aPSA4nP";
       when 2      => return "S24a35aPS25a3CnP";
       when 3 | 9  => return "S24a34aPS24a35aP";
       when 4      => return "S25a3CaC7nP";
@@ -156,8 +157,8 @@ architecture a_tb of tb_lm_i2c_multi is
   function f_expected_losses return natural is
   begin
     case g_case is
-      when 1 | 2 | 3 | 5 | 7 => return 1;
-      when others            => return 0;
+      when 1 | 2 | 3 | 5 | 7 | 10 => return 1;
+      when others                 => return 0;
     end case;
   end function f_expected_losses;
 
@@ -195,6 +196,7 @@ architecture a_tb of tb_lm_i2c_multi is
   constant C_T_SU_STA : time := f_mode_time(4.7 us, 0.6 us);
   constant C_T_SU_STO : time := f_mode_time(4.0 us, 0.6 us);
   constant C_T_SU_DAT : time := f_mode_time(250 ns, 100 ns);
+  constant C_LATE_STEP : time := C_T_HIGH / 24;
 
   signal s_clk        : std_logic_vector(0 to 1) := "00";
   signal s_target_clk : std_logic := '0';
@@ -290,6 +292,9 @@ begin
       v_launch := now + C_LAUNCH_LEAD - C_PERIOD(v_index);
       if g_case = 9 and v_index = 1 then
         v_launch := v_launch + ((s_iteration - 1) mod 9 + 1) * 100 ns;
+      end if;
+      if g_case = 10 and v_index = 1 then
+        v_launch := v_launch + (s_iteration - 1) * C_LATE_STEP;
       end if;
       wait for v_launch - now;
 
@@ -472,8 +477,33 @@ begin
     end if;
   end process proc_decoder;
 
+  -- Controller 1 may join the START of controller 0, but it must not generate
+  -- its own START once SCL has fallen in that transfer.
+  proc_late_start : process(s_iteration, s_scl, s_sda, s_sda_low(1))
+    variable v_started : boolean := false;
+    variable v_taken   : boolean := false;
+  begin
+    if s_iteration'event then
+      -- The bus is idle whenever an iteration begins.
+      v_started := false;
+      v_taken   := false;
+    end if;
+    if s_sda_low(1)'event and s_sda_low(1) = '1' and not v_started then
+      assert g_case /= 10 or not v_taken
+        report "START generated inside another controller's transfer"
+        severity failure;
+      v_started := true;
+    end if;
+    if s_scl'event and s_scl = '0' then
+      v_taken := true;
+    elsif s_sda'event and s_sda = '1' and s_scl = '1' and not s_scl'event then
+      v_taken := false;
+    end if;
+  end process proc_late_start;
+
   proc_main : process
     constant C_EXPECTED : string := f_expected_log;
+    variable v_expected : string(C_EXPECTED'range);
   begin
     wait for 2 us;
     s_rst_n <= '1';
@@ -492,11 +522,20 @@ begin
         report "transfers did not complete in bounded time"
         severity failure;
       wait for 1 us;
-      assert s_log(C_EXPECTED'range) = C_EXPECTED and
+      v_expected := C_EXPECTED;
+      if g_case = 10 and s_losses(0) = 0 then
+        -- Controller 1 was too late to contend and waited for the STOP.
+        v_expected := "SA4nPS24a35aP";
+      end if;
+      assert s_log(C_EXPECTED'range) = v_expected and
              s_log(C_EXPECTED'length + 1) = ' '
         report "unexpected bus traffic: " & s_log
         severity failure;
-      if g_case /= 9 then
+      if g_case = 10 then
+        assert s_losses(1) = 0
+          report "unexpected arbitration result"
+          severity failure;
+      elsif g_case /= 9 then
         assert s_losses = (f_expected_losses, 0)
           report "unexpected arbitration result"
           severity failure;
