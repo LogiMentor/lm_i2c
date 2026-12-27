@@ -168,7 +168,10 @@ architecture a_rtl of lm_i2c_sequencer is
     variable v_product : t_wide_cycles;
   begin
     v_product := to_unsigned(clock_hz, 31) * to_unsigned(ms, 16);
-    return (v_product + 999) / 1000;
+    -- Operands of equal width: Synplify Pro cannot evaluate a wide unsigned
+    -- combined with an integer as a constant expression.
+    v_product := v_product + to_unsigned(999, v_product'length);
+    return v_product / to_unsigned(1000, v_product'length);
   end function f_cycles;
 
   function f_counter_bits (maximum : t_wide_cycles) return positive is
