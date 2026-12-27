@@ -1443,12 +1443,12 @@ surrounding design changes them. No configuration has been tested on a board.
 | Diamond, Synplify Pro | 3.14.0.75.2 | ECP5 `LFE5U-25F-6BG381C` | Ordinary I/O, no pin assignments |
 | ISE | 14.7 | Spartan-6 `xc6slx9-2ftg256` | Ordinary I/O, no pin assignments |
 
-The controller and target rows measure commit `ec8c0c5`. The sequencer rows
-measure commit `d213ae2`, which changes only `lm_i2c_sequencer`. Every run uses
-`g_clk_freq_hz = 50_000_000`, a 20 ns clock constraint, and the default synthesis
-and place-and-route options of the tool. The Vivado flow includes
-`phys_opt_design`. In parentheses is the change from v0.2.0 (commit `79ccb2a`),
-measured in the same way.
+The controller and target rows measure commit `ec8c0c5`; the sources of both
+cores are identical in v0.2.1. The sequencer rows measure the source released
+with v0.2.1. Every row uses `g_clk_freq_hz = 50_000_000`, a 20 ns clock
+constraint, and the default synthesis and place-and-route options of the tool,
+ISE included. The Vivado flow includes `phys_opt_design`. In parentheses is the
+change from v0.2.0 (commit `79ccb2a`), measured in the same way.
 
 | Configuration | Tool | LUT | FF | BRAM | DSP | WNS | Fmax |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1487,8 +1487,8 @@ measured in the same way.
   Cyclone IV, and LUT4s on ECP5. These are different, so the counts are not
   comparable between families. No LUT is used as memory.
 - Quartus, LSE, and Synplify Pro use one flip-flop for each state of the
-  controller. Vivado and ISE encode the state in five bits. The ISE counts also
-  include replicated registers.
+  controller. Vivado and ISE encode the state in five bits. The ISE rows use the
+  default options, so their counts also include replicated registers.
 - v0.2.0 has no `g_single_controller`, so both values are compared with the same
   v0.2.0 result.
 - `g_i2c_freq_hz` only selects configuration checks in the target. Both speeds
@@ -1512,8 +1512,8 @@ ISE 14.7 has two limits:
 - With its default options, XST can replicate the synchronizer registers of SCL
   and SDA in the controller and the target. The copies of the second register
   sample the same first register and can disagree if it is metastable. Set the
-  XST option `-register_duplication NO`, which removed every replica in this
-  measurement.
+  XST option `-register_duplication NO`. It was tried in separate runs, where it
+  removed every replica. The table does not reflect those runs.
 
 ## Limitations
 
