@@ -664,11 +664,17 @@ Automatic arbitration retry is intentionally left to the caller.
 For a repeated START, SDA that is already LOW when SCL rises means that another
 device is transmitting zero, and the core reports arbitration loss. SDA that
 falls while SCL is HIGH can be the repeated START of a synchronized controller
-or a disturbance. The core then waits without driving SDA. If SDA stays LOW for
-the START hold time or until SCL falls, the core joins the repeated START and
-arbitrates on the byte that follows. If SDA rises while SCL is still HIGH, the
-core releases the bus and reports arbitration loss; that rise is a STOP, so the
-bus qualifies free after tBUF for both values of `g_single_controller`.
+or a disturbance. The core then waits without driving either line:
+
+- If SCL falls while SDA is still LOW, the core joins the repeated START and
+  arbitrates on the byte that follows. Only the SCL fall ends the wait in this
+  way; the core does not pull SCL LOW after a hold time of its own.
+- If SDA rises while SCL is still HIGH, the core reports arbitration loss. That
+  rise is a STOP, so the bus qualifies free after tBUF for both values of
+  `g_single_controller`.
+- If SDA is held LOW and SCL stays HIGH, the command waits indefinitely, for
+  both values of `g_single_controller`. The core has no timeout, so an external
+  [watchdog](#recovery-procedure) on `bus_busy_o` is required.
 
 ### Clock synchronization
 
@@ -747,6 +753,10 @@ The second row also applies when no arbitration loss is reported:
 - A disturbance on an idle bus produces no response and no error.
 - A LOW pulse on SCL while the core prepares its STOP makes it release SDA with
   SCL LOW. That command still reports [success](#stop-completion).
+
+A repeated START also waits if a device pulls SDA LOW during its setup interval
+and holds it there with SCL HIGH. When SDA rises, the command ends with
+arbitration loss.
 
 A START command that waits for the bus has been accepted. It keeps
 `busy_o = '1'`, `bus_busy_o = '1'`, `cmd_ready_o = '0'`, and
@@ -1475,8 +1485,9 @@ Both runners:
 - repeat directed bus-free qualification, START/STOP detection, and early
   SCL-fall cases, and STOP-only with delayed SDA edges, at ten system-clock
   phases, including the exact controller clock limits;
-- apply an SDA pulse across the repeated-START setup interval for both values of
-  `g_single_controller`;
+- apply an SDA pulse across the repeated-START setup interval, sweep its width
+  from 100 ns to 1.6 us in 5 ns steps, and hold SDA LOW for 100 tBUF, for both
+  values of `g_single_controller`;
 - run the documented disturbance, recovery, and missing-STOP cases with one
   controller and a real target, alone and with the sequencer, for both values
   of `g_single_controller`;

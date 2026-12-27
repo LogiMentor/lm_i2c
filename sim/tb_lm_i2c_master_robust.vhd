@@ -22,6 +22,8 @@
 --   8 : SCL falls during the repeated-START setup interval
 --   9 : SDA already LOW at the repeated-START SCL rise is arbitration loss
 --  10 : SDA pulse during the repeated-START setup interval
+--  11 : the same pulse with its width swept from 100 ns to 1.6 us
+--  12 : SDA held LOW for a long time from the repeated-START setup interval
 --
 --  Cases 0 and 1 have another controller, so they do not apply with
 --  g_single_controller.
@@ -301,6 +303,53 @@ begin
       s_ext_sda_low <= s_sda;
     end procedure p_early_slot;
 
+    -- Pull SDA LOW inside the repeated-START setup interval that follows the
+    -- next SCL rise. The offset moves the fall relative to the clock.
+    procedure p_pull_in_setup (
+      constant phase : in natural
+    ) is
+    begin
+      wait until rising_edge(s_scl);
+      wait for 2 * C_CLK_PERIOD + C_CLK_PERIOD / 20 + 300 ps +
+        phase * (C_CLK_PERIOD / C_PHASES);
+      s_ext_sda_low <= '1';
+    end procedure p_pull_in_setup;
+
+    -- SDA has just risen with SCL HIGH. The controller must report the loss,
+    -- stay off the bus, and see it free after tBUF.
+    procedure p_expect_loss (
+      constant starts_before : in natural;
+      constant stops_before  : in natural
+    ) is
+      variable v_rise : time;
+    begin
+      v_rise := now;
+      if s_rsp_valid /= '1' then
+        wait until s_rsp_valid = '1' for 6 * C_CLK_PERIOD;
+      end if;
+      assert s_rsp_valid = '1' and s_rsp_arb_lost = '1'
+        report "SDA rise with SCL HIGH was not reported as arbitration loss"
+        severity failure;
+      p_response(x"00", '0', '1');
+      if s_dut_sda_low = '0' and s_dut_scl_low = '0' then
+        wait until s_dut_sda_low = '1' or s_dut_scl_low = '1'
+          for C_T_BUF - (now - v_rise);
+      end if;
+      assert s_dut_sda_low = '0' and s_dut_scl_low = '0' and s_bus_busy = '1'
+        report "controller did not stay off the bus for tBUF"
+        severity failure;
+      wait until s_dut_sda_low = '1' or s_dut_scl_low = '1'
+        for 8 * C_CLK_PERIOD;
+      assert s_dut_sda_low = '0' and s_dut_scl_low = '0' and
+             s_scl = '1' and s_sda = '1' and s_bus_busy = '0'
+        report "bus did not become free after tBUF"
+        severity failure;
+      -- Only the external pulse created a START and a STOP.
+      assert s_starts = starts_before + 1 and s_stops = stops_before + 1
+        report "controller generated START or STOP around an SDA pulse"
+        severity failure;
+    end procedure p_expect_loss;
+
     variable v_starts : natural;
     variable v_stops  : natural;
     variable v_time   : time;
@@ -537,6 +586,44 @@ begin
           assert s_starts = v_starts + 1 and s_stops = v_stops + 1
             report "controller answered an SDA pulse with START"
             severity failure;
+          p_expect_start(v_starts + 1);
+          p_response(x"00", '1', '0');
+
+        when 11 =>
+          for v_step in 0 to 300 loop
+            p_reset('1', 0);
+            p_launch('1', '0', '0', x"A0");
+            p_response(x"00", '1', '0');
+            v_starts := s_starts;
+            v_stops  := s_stops;
+            p_launch('1', '1', '0', x"A0");
+            p_pull_in_setup(v_step mod C_PHASES);
+            wait for 100 ns + v_step * 5 ns;
+            assert s_scl = '1'
+              report "controller pulled SCL LOW while SDA was held LOW"
+              severity failure;
+            s_ext_sda_low <= '0';
+            p_expect_loss(v_starts, v_stops);
+          end loop;
+          -- The sweep already covers the clock phases.
+          exit;
+
+        when 12 =>
+          p_reset('1', v_phase);
+          p_launch('1', '0', '0', x"A0");
+          p_response(x"00", '1', '0');
+          v_starts := s_starts;
+          v_stops  := s_stops;
+          p_launch('1', '1', '0', x"A0");
+          p_pull_in_setup(v_phase);
+          p_expect_passive(100 * C_T_BUF);
+          assert s_scl = '1' and s_busy = '1' and s_bus_busy = '1' and
+                 s_cmd_ready = '0' and s_rsp_valid = '0'
+            report "command did not wait while SDA was held LOW"
+            severity failure;
+          s_ext_sda_low <= '0';
+          p_expect_loss(v_starts, v_stops);
+          p_launch('1', '1', '0', x"A0");
           p_expect_start(v_starts + 1);
           p_response(x"00", '1', '0');
 

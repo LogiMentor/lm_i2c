@@ -38,10 +38,12 @@ unreleased changes under the heading below.
 
 - Controller: SDA pulled LOW by another device while this core prepares a
   repeated START is no longer an immediate arbitration loss. The core waits
-  without driving SDA. If SDA rises while SCL is still HIGH, it releases the bus
-  and reports `rsp_arb_lost_o`, as v0.2.0 did at the SDA fall. If SDA stays LOW
-  for the START hold time or until SCL falls, the core continues with the byte,
-  where v0.2.0 reported arbitration loss.
+  without driving either line. If SDA rises while SCL is still HIGH, it reports
+  `rsp_arb_lost_o`, as v0.2.0 did at the SDA fall. If SCL falls while SDA is
+  still LOW, the core continues with the byte, where v0.2.0 reported arbitration
+  loss. If a device holds SDA LOW with SCL HIGH, the command waits without a
+  response until SDA rises or the core is reset, where v0.2.0 reported
+  arbitration loss. Supervise `bus_busy_o` with an external watchdog.
 - Controller: configurations below a minimum system clock are now rejected when
   simulation starts and in synthesis. Elaboration alone does not evaluate the
   assertion. `g_clk_freq_hz` must be at least 1,666,667 Hz when

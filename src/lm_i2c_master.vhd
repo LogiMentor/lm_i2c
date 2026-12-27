@@ -527,11 +527,11 @@ begin
               s_state   <= st_rep_low;
             elsif s_sda_sync = '0' then
               -- Another device pulled SDA LOW while SCL is HIGH. This is the
-              -- repeated START of a synchronized controller only if SDA stays
-              -- LOW. Wait without driving SDA and without ownership, so that an
-              -- SDA rise is still recognized as a STOP.
+              -- repeated START of a synchronized controller only if SCL falls
+              -- while SDA is still LOW. Wait without driving either line and
+              -- without ownership, so that an SDA rise is still recognized as
+              -- a STOP.
               s_owned <= '0';
-              s_timer <= C_START_HOLD - 1;
               s_state <= st_rep_join;
             elsif s_timer = 0 then
               s_sda_low <= '1';
@@ -542,12 +542,15 @@ begin
             end if;
 
           when st_rep_join =>
+            -- No timer ends this wait: a local decision could overlook an SDA
+            -- rise that is still in the synchronizer. SDA held LOW with SCL
+            -- HIGH therefore keeps the command waiting.
             if s_sda_high = '1' then
               -- SDA rose while SCL was HIGH: a STOP or a disturbance.
               rsp_arb_lost_o <= '1';
               rsp_valid_o    <= '1';
               s_state        <= st_response;
-            elsif s_timer = 0 or s_scl_sync = '0' then
+            elsif s_scl_sync = '0' then
               -- Join the repeated START and arbitrate on the byte.
               s_scl_low <= '1';
               s_owned   <= '1';
@@ -557,8 +560,6 @@ begin
               else
                 s_state <= st_write_hold;
               end if;
-            else
-              s_timer <= s_timer - 1;
             end if;
 
           when st_rep_hold =>
