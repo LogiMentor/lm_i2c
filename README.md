@@ -1492,10 +1492,13 @@ Both runners:
   controller and a real target, alone and with the sequencer, for both values
   of `g_single_controller`;
 - run two real controllers and one real target with independent clocks at equal
-  and different speeds;
+  and different speeds. The clock of the second controller is 0.3% below its
+  nominal value so that the phases drift;
 - sweep the START request of a second controller in fine steps across the START
-  of the first, at the exact Fast-mode shared-bus clock minimum and at 640 kHz
-  on a Standard-mode bus;
+  of the first. Without the 0.3% offset, this covers the exact
+  [shared-bus clock minima](#minimum-clock-on-a-shared-bus): 3,333,334 Hz for a
+  Fast-mode controller and for a Standard-mode controller next to a Fast-mode
+  one, and 638,298 Hz on a Standard-mode bus;
 - execute the sequencer against independent byte-command expectations and
   on a resolved bus with a real controller and two real targets;
 - exercise sequencer reset, polling deadlines, results under backpressure,

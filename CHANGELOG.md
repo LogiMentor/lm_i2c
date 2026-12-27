@@ -91,7 +91,9 @@ unreleased changes under the heading below.
   allowed only when no other controller can drive the bus. The other controller
   fixes of this release apply to both values.
 - Directed controller robustness, two-controller, weak pull-up, and disturbance
-  recovery regressions in the Bash and PowerShell runners.
+  recovery regressions in the Bash and PowerShell runners. The sweep of a second
+  START request also runs at the exact shared-bus clock minima, without the
+  clock offset of the other two-controller cases.
 
 The ports of all cores, the existing generics, the target, the sequencer, and
 the JSON generator are unchanged.

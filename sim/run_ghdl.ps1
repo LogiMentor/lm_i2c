@@ -453,11 +453,16 @@ try {
     }
   }
 
-  # START request of controller 1 swept in steps of tHD;STA / 24.
+  # START request of controller 1 swept in steps of tHD;STA / 24. The last field
+  # lengthens its clock period in ppm. Zero runs the exact shared-bus minima:
+  # Fast-mode, Standard-mode, and Standard-mode next to a Fast-mode controller.
   $lateStartConfigs = @(
-    "10000000 400000 4000000 200000"
-    "10000000 400000 3333334 400000"
-    "10000000 100000 640000 50000"
+    "10000000 400000 4000000 200000 3000"
+    "10000000 400000 3333334 400000 3000"
+    "10000000 100000 640000 50000 3000"
+    "10000000 400000 3333334 400000 0"
+    "10000000 100000 638298 50000 0"
+    "10000000 400000 3333334 100000 0"
   )
   for ($index = 0; $index -lt $lateStartConfigs.Count; $index++) {
     $fields = $lateStartConfigs[$index] -split " "
@@ -475,6 +480,7 @@ try {
         "-gg_i2c_0_hz=$($fields[1])",
         "-gg_clk_1_hz=$($fields[2])",
         "-gg_i2c_1_hz=$($fields[3])",
+        "-gg_clk_1_skew_ppm=$($fields[4])",
         "-gg_iterations=72",
         "--assert-level=error",
         "--stop-time=$StopTime"

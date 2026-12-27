@@ -7,10 +7,12 @@
 -- Description:
 --  Multi-controller regression with two real lm_i2c_master instances and one
 --  real lm_i2c_target on a resolved bus. The three system clocks are
---  independent and drift across C_ITERATIONS repetitions of each scenario. A
---  passive decoder converts SCL and SDA into a text log that is compared with
---  a literal expectation, and checks the published minimum bus timing. A
---  controller that loses arbitration repeats its transfer from START.
+--  independent and drift across g_iterations repetitions of each scenario. The
+--  drift of controller 1 comes from g_clk_1_skew_ppm, which makes it run below
+--  g_clk_1_hz. Set zero to run a clock limit exactly. A passive decoder
+--  converts SCL and SDA into a text log that is compared with a literal
+--  expectation, and checks the published minimum bus timing. A controller that
+--  loses arbitration repeats its transfer from START.
 --
 --  g_case selects the scenario:
 --   0 : identical write transfers
@@ -38,12 +40,14 @@ use std.env.all;
 
 entity tb_lm_i2c_multi is
   generic (
-    g_case         : natural  := 0;
-    g_clk_0_hz     : positive := 10_000_000;
-    g_i2c_0_hz     : positive := 200_000;
-    g_clk_1_hz     : positive := 10_000_000;
-    g_i2c_1_hz     : positive := 400_000;
-    g_iterations   : positive := 18
+    g_case           : natural  := 0;
+    g_clk_0_hz       : positive := 10_000_000;
+    g_i2c_0_hz       : positive := 200_000;
+    g_clk_1_hz       : positive := 10_000_000;
+    g_i2c_1_hz       : positive := 400_000;
+    -- Lengthens the clock period of controller 1. Zero runs g_clk_1_hz exactly.
+    g_clk_1_skew_ppm : natural := 3000;
+    g_iterations     : positive := 18
   );
 end entity tb_lm_i2c_multi;
 
@@ -183,9 +187,11 @@ architecture a_tb of tb_lm_i2c_multi is
 
   constant C_CLK_HZ    : t_positive_pair := (g_clk_0_hz, g_clk_1_hz);
   constant C_I2C_HZ    : t_positive_pair := (g_i2c_0_hz, g_i2c_1_hz);
-  -- The second clock is slightly slow so that the clock phases drift.
+  -- By default the second clock is slightly slow so that the clock phases
+  -- drift. It then runs below g_clk_1_hz.
   constant C_PERIOD    : t_time_pair := (
-    f_period(g_clk_0_hz), 2 * (f_period(g_clk_1_hz) * 1003 / 2000)
+    f_period(g_clk_0_hz),
+    2 * (f_period(g_clk_1_hz) * (1_000_000 + g_clk_1_skew_ppm) / 2_000_000)
   );
   constant C_TARGET_PERIOD : time := 40.2 ns;
   constant C_LAUNCH_LEAD   : time := 3 us;

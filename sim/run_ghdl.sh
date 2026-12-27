@@ -298,14 +298,19 @@ for multi_index in "${!multi_configs[@]}"; do
   done
 done
 
-# START request of controller 1 swept in steps of tHD;STA / 24.
+# START request of controller 1 swept in steps of tHD;STA / 24. The last field
+# lengthens its clock period in ppm. Zero runs the exact shared-bus minima:
+# Fast-mode, Standard-mode, and Standard-mode next to a Fast-mode controller.
 late_start_configs=(
-  "10000000 400000 4000000 200000"
-  "10000000 400000 3333334 400000"
-  "10000000 100000 640000 50000"
+  "10000000 400000 4000000 200000 3000"
+  "10000000 400000 3333334 400000 3000"
+  "10000000 100000 640000 50000 3000"
+  "10000000 400000 3333334 400000 0"
+  "10000000 100000 638298 50000 0"
+  "10000000 400000 3333334 100000 0"
 )
 for late_index in "${!late_start_configs[@]}"; do
-  read -r clock_0_hz bus_0_hz clock_1_hz bus_1_hz \
+  read -r clock_0_hz bus_0_hz clock_1_hz bus_1_hz skew_ppm \
     <<<"${late_start_configs[$late_index]}"
   printf 'Running multi-controller case 10: %s\n' \
     "${late_start_configs[$late_index]}"
@@ -316,6 +321,7 @@ for late_index in "${!late_start_configs[@]}"; do
     -gg_i2c_0_hz="$bus_0_hz" \
     -gg_clk_1_hz="$clock_1_hz" \
     -gg_i2c_1_hz="$bus_1_hz" \
+    -gg_clk_1_skew_ppm="$skew_ppm" \
     -gg_iterations=72 \
     --assert-level=error \
     --stop-time="$stop_time"
