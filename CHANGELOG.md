@@ -33,6 +33,8 @@ unreleased changes under the heading below.
 - Controller: STOP-only now leaves the same SDA setup margin before releasing
   SCL as a STOP appended to a byte. A slow SDA fall could previously create an
   extra START.
+- Sequencer: Synplify Pro no longer stops with error `CD866` on the timer
+  constants. The timer values and the counter widths are the same as in v0.2.0.
 
 ### Changed
 
@@ -90,13 +92,18 @@ unreleased changes under the heading below.
   the bus qualifies free whenever both lines have been HIGH for tBUF. It is
   allowed only when no other controller can drive the bus. The other controller
   fixes of this release apply to both values.
+- README: resource usage and timing after place and route with Vivado, Quartus,
+  Diamond, and ISE. `lm_i2c_sequencer` is not supported with ISE 14.7. The
+  controller and the target are, and need the XST option
+  `-register_duplication NO` to keep their synchronizer registers unreplicated.
 - Directed controller robustness, two-controller, weak pull-up, and disturbance
   recovery regressions in the Bash and PowerShell runners. The sweep of a second
   START request also runs at the exact shared-bus clock minima, without the
   clock offset of the other two-controller cases.
 
-The ports of all cores, the existing generics, the target, the sequencer, and
-the JSON generator are unchanged.
+The ports of all cores, the existing generics, the target, and the JSON generator
+are unchanged. The ports and the behavior of the sequencer are unchanged, but its
+code is not.
 
 ## 0.2.0 - 2026-12-03
 

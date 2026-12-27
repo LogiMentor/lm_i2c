@@ -78,6 +78,7 @@ procedure that the application must provide.
   - [Schema version 1](#schema-version-1)
   - [Board example and diagnostics](#board-example-and-diagnostics)
 - [Timing and achieved frequency](#timing-and-achieved-frequency)
+- [Resource usage](#resource-usage)
 - [Limitations](#limitations)
 - [Verification](#verification)
 - [License](#license)
@@ -1428,6 +1429,92 @@ below the requested value. Clock stretching reduces it further. On a bus with
 other controllers, [clock synchronization](#clock-synchronization) can shorten
 the HIGH interval to that of the fastest participant.
 
+## Resource usage
+
+These are results after place and route, not synthesis estimates. They are
+indicative: another device, tool version, option, clock constraint, or
+surrounding design changes them. No configuration has been tested on a board.
+
+| Tool | Version | Device | Method |
+| --- | --- | --- | --- |
+| Vivado | 2024.1 | Artix-7 `xc7a35tcpg236-1` | Out of context |
+| Quartus Prime Lite | 25.1std.0 Build 1129 | Cyclone IV E `EP4CE22F17C6` | Virtual pins, except the clock |
+| Diamond, LSE | 3.14.0.75.2 | ECP5 `LFE5U-25F-6BG381C` | Ordinary I/O, no pin assignments |
+| Diamond, Synplify Pro | 3.14.0.75.2 | ECP5 `LFE5U-25F-6BG381C` | Ordinary I/O, no pin assignments |
+| ISE | 14.7 | Spartan-6 `xc6slx9-2ftg256` | Ordinary I/O, no pin assignments |
+
+The controller and target rows measure commit `ec8c0c5`. The sequencer rows
+measure commit `d213ae2`, which changes only `lm_i2c_sequencer`. Every run uses
+`g_clk_freq_hz = 50_000_000`, a 20 ns clock constraint, and the default synthesis
+and place-and-route options of the tool. The Vivado flow includes
+`phys_opt_design`. In parentheses is the change from v0.2.0 (commit `79ccb2a`),
+measured in the same way.
+
+| Configuration | Tool | LUT | FF | BRAM | DSP | WNS | Fmax |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Controller, 100 kHz | Vivado | 207 (+49) | 62 (+2) | 0 | 0 | 13.9 ns | 165 MHz |
+| | Quartus | 308 (-16) | 89 (+3) | 0 | 0 | 13.1 ns | 145 MHz |
+| | LSE | 310 (+42) | 89 (+3) | 0 | 0 | 11.3 ns | 115 MHz |
+| | Synplify Pro | 258 (+41) | 89 (+3) | 0 | 0 | 10.4 ns | 104 MHz |
+| | ISE | 255 (+32) | 73 (+2) | 0 | 0 | 12.8 ns | 140 MHz |
+| Controller, 100 kHz, `g_single_controller` | Vivado | 191 (+33) | 61 (+1) | 0 | 0 | 12.6 ns | 136 MHz |
+| | Quartus | 306 (-18) | 88 (+2) | 0 | 0 | 13.1 ns | 145 MHz |
+| | LSE | 304 (+36) | 88 (+2) | 0 | 0 | 9.6 ns | 96 MHz |
+| | Synplify Pro | 254 (+37) | 88 (+2) | 0 | 0 | 10.7 ns | 107 MHz |
+| | ISE | 253 (+30) | 72 (+1) | 0 | 0 | 13.1 ns | 145 MHz |
+| Controller, 400 kHz | Vivado | 204 (+54) | 59 (+2) | 0 | 0 | 13.2 ns | 146 MHz |
+| | Quartus | 308 (+23) | 86 (+3) | 0 | 0 | 13.2 ns | 147 MHz |
+| | LSE | 291 (+28) | 86 (+3) | 0 | 0 | 10.9 ns | 109 MHz |
+| | Synplify Pro | 314 (+74) | 86 (+3) | 0 | 0 | 9.1 ns | 92 MHz |
+| | ISE | 249 (+50) | 66 (+1) | 0 | 0 | 13.4 ns | 152 MHz |
+| Controller, 400 kHz, `g_single_controller` | Vivado | 198 (+48) | 58 (+1) | 0 | 0 | 13.8 ns | 160 MHz |
+| | Quartus | 303 (+18) | 85 (+2) | 0 | 0 | 12.9 ns | 140 MHz |
+| | LSE | 282 (+19) | 85 (+2) | 0 | 0 | 10.0 ns | 100 MHz |
+| | Synplify Pro | 308 (+68) | 85 (+2) | 0 | 0 | 10.0 ns | 100 MHz |
+| | ISE | 242 (+43) | 74 (+9) | 0 | 0 | 13.5 ns | 154 MHz |
+| Target, 100 or 400 kHz | Vivado | 110 (0) | 72 (0) | 0 | 0 | 13.8 ns | 160 MHz |
+| | Quartus | 254 (0) | 97 (0) | 0 | 0 | 13.3 ns | 148 MHz |
+| | LSE | 226 (0) | 97 (0) | 0 | 0 | 11.3 ns | 115 MHz |
+| | Synplify Pro | 186 (0) | 97 (0) | 0 | 0 | 11.8 ns | 122 MHz |
+| | ISE | 197 (0) | 99 (0) | 0 | 0 | 14.0 ns | 166 MHz |
+| Sequencer example, 100 kHz | Vivado | 522 (+9) | 215 (+1) | 0 | 0 | 11.9 ns | 124 MHz |
+| | Quartus | 785 (-21) | 263 (+1) | 0 | 0 | 11.4 ns | 116 MHz |
+| | LSE | 1013 (+18) | 245 (+5) | 0 | 0 | 5.7 ns | 70 MHz |
+| | Synplify Pro | 669 (n/a) | 246 (n/a) | 0 | 0 | 6.7 ns | 75 MHz |
+| | ISE | Not supported | | | | | |
+
+- The LUT column counts Slice LUTs on Artix-7 and Spartan-6, logic elements on
+  Cyclone IV, and LUT4s on ECP5. These are different, so the counts are not
+  comparable between families. No LUT is used as memory.
+- Quartus, LSE, and Synplify Pro use one flip-flop for each state of the
+  controller. Vivado and ISE encode the state in five bits. The ISE counts also
+  include replicated registers.
+- v0.2.0 has no `g_single_controller`, so both values are compared with the same
+  v0.2.0 result.
+- `g_i2c_freq_hz` only selects configuration checks in the target. Both speeds
+  give the same netlist.
+- The sequencer row contains `lm_i2c_sequencer` with the program in
+  `example_program_pkg.vhd` and a controller with `g_single_controller = true`.
+  Another program uses different resources. Synplify Pro cannot synthesize the
+  sequencer of v0.2.0, so that row has no comparison.
+- WNS is the worst setup slack between registers in the slowest corner. I/O paths
+  are not constrained. Fmax is 1 / (20 ns - WNS). The tools stop optimizing when
+  they meet 50 MHz, so Fmax is not the highest frequency that the core can
+  reach.
+
+Every completed run meets 50 MHz, without inferred latches.
+
+ISE 14.7 has two limits:
+
+- `lm_i2c_sequencer` is not supported. XST wrongly rejects the valid example
+  program with error `HDLCompiler:1242`. The controller and the target
+  synthesize and can be used.
+- With its default options, XST can replicate the synchronizer registers of SCL
+  and SDA in the controller and the target. The copies of the second register
+  sample the same first register and can disagree if it is metastable. Set the
+  XST option `-register_duplication NO`, which removed every replica in this
+  measurement.
+
 ## Limitations
 
 The repository does not implement:
@@ -1450,6 +1537,11 @@ The repository does not implement:
 - a check that the controller's own [STOP](#stop-completion) appeared on the
   bus;
 - controller behavior inside `lm_i2c_target`.
+
+`lm_i2c_sequencer` is not supported with ISE 14.7. The controller and the target
+can be used with it, with the XST option `-register_duplication NO`. The
+sequencer is supported with Synplify Pro in Diamond 3.14. See
+[resource usage](#resource-usage).
 
 Application-specific address maps, access policy, buffering, and recovery
 belong above these byte-stream interfaces.
@@ -1557,7 +1649,8 @@ permissions under controlled umasks.
 The generator regression generates packages in a temporary directory, analyzes
 them as VHDL-93, and synthesizes a concrete sequencer/controller top. It scans
 the GHDL netlist text for clock usage and multiplication or division operators.
-Mapped FPGA resource utilization is outside the scope of this textual check.
+This textual check does not map the design to an FPGA. For measured results, see
+[resource usage](#resource-usage).
 The regression checks the resolved wire bytes, register readback, delayed
 lock, periodic results, result backpressure, terminal VERIFY failure, polling
 timeout and a 16-bit MSB-first register write with automatic verification,
