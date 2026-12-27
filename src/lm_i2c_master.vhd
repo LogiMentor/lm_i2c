@@ -18,8 +18,10 @@ use ieee.std_logic_1164.all;
 
 entity lm_i2c_master is
   generic (
-    g_clk_freq_hz : positive;
-    g_i2c_freq_hz : positive := 100_000
+    g_clk_freq_hz       : positive;
+    g_i2c_freq_hz       : positive := 100_000;
+    -- True only if no other controller can ever drive the bus
+    g_single_controller : boolean  := false
   );
   port (
     -- Clock and reset
@@ -96,6 +98,18 @@ architecture a_rtl of lm_i2c_master is
     end if;
   end function f_max;
 
+  function f_min (
+    a : positive;
+    b : positive
+  ) return positive is
+  begin
+    if a < b then
+      return a;
+    else
+      return b;
+    end if;
+  end function f_min;
+
   function f_mode_cycles (
     standard_cycles : positive;
     fast_cycles     : positive;
@@ -171,6 +185,10 @@ architecture a_rtl of lm_i2c_master is
     f_max(C_HIGH_CYCLES, C_START_SETUP + C_START_HOLD);
   constant C_REPEAT_SETUP : positive :=
     C_REPEAT_HIGH_CYCLES - C_START_HOLD;
+  constant C_STABLE_HIGH_MIN_CYCLES : positive := f_min(
+    C_START_SETUP,
+    f_min(C_START_HOLD, C_STOP_SETUP)
+  );
   constant C_TIMER_MAX : positive :=
     f_max(
       f_max(C_PERIOD_CYCLES, C_BUF_CYCLES),
@@ -190,6 +208,7 @@ architecture a_rtl of lm_i2c_master is
     st_rep_low,
     st_rep_wait,
     st_rep_setup,
+    st_rep_join,
     st_rep_hold,
     st_write_hold,
     st_write_setup,
@@ -229,13 +248,16 @@ architecture a_rtl of lm_i2c_master is
 
   signal s_scl_meta : std_logic;
   signal s_scl_sync : std_logic;
+  signal s_scl_prev : std_logic;
   signal s_sda_meta : std_logic;
   signal s_sda_sync : std_logic;
   signal s_sda_prev : std_logic;
-  signal s_sync_ready : natural range 0 to 2;
+  signal s_sda_high : std_logic;
+  signal s_sync_ready : natural range 0 to 3;
 
   signal s_bus_busy  : std_logic;
   signal s_stop_seen : std_logic;
+  signal s_assume_ok : std_logic;
   signal s_free_cnt  : natural range 0 to C_BUF_CYCLES;
   signal s_owned     : std_logic;
 
@@ -250,6 +272,11 @@ begin
 
   assert g_clk_freq_hz / g_i2c_freq_hz >= 8
     report "g_clk_freq_hz must be at least eight times g_i2c_freq_hz"
+    severity failure;
+
+  -- START and STOP detection compares consecutive samples taken with SCL HIGH.
+  assert C_STABLE_HIGH_MIN_CYCLES >= 2
+    report "system clock is too slow for stable-HIGH START/STOP detection"
     severity failure;
 
   assert C_DATA_HOLD > 0
@@ -278,6 +305,10 @@ begin
   scl_low_o   <= s_scl_low;
   sda_low_o   <= s_sda_low;
 
+  -- SDA as last sampled with SCL HIGH. Another device can change SDA as soon
+  -- as SCL falls, so a HIGH phase that has just ended uses the older sample.
+  s_sda_high <= s_sda_sync when s_scl_sync = '1' else s_sda_prev;
+
   proc_sync_inputs : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -292,20 +323,31 @@ begin
         s_scl_sync <= s_scl_meta;
         s_sda_meta <= sda_i;
         s_sda_sync <= s_sda_meta;
-        if s_sync_ready < 2 then
+        if s_sync_ready < 3 then
           s_sync_ready <= s_sync_ready + 1;
         end if;
       end if;
     end if;
   end process proc_sync_inputs;
 
+  -- bus_assume_free_i can stand in for a STOP only while no transfer is known
+  -- to have started since reset or the last STOP. A LOW level alone is not a
+  -- START and must not revoke the assumption, or a bus that is merely LOW at
+  -- reset release would never qualify free. START and STOP detection needs a
+  -- previous sample taken after reset release, with SCL HIGH in both samples.
+  -- Otherwise a legal SDA update shortly before an SCL rise could be mistaken
+  -- for a bus event.
+  -- With g_single_controller no foreign transfer can exist, so the assumption
+  -- is never revoked and a START without STOP cannot block the bus.
   proc_bus_status : process(clk_i)
   begin
     if rising_edge(clk_i) then
       if rst_n_i = '0' then
+        s_scl_prev  <= '1';
         s_sda_prev  <= '1';
         s_bus_busy  <= '1';
         s_stop_seen <= '0';
+        s_assume_ok <= '1';
         s_free_cnt  <= 0;
       else
         if s_sync_ready < 2 then
@@ -315,16 +357,21 @@ begin
         elsif s_owned = '1' then
           s_bus_busy <= '1';
           s_stop_seen <= '0';
+          s_assume_ok <= '0';
           s_free_cnt <= 0;
-        elsif s_scl_sync = '1' and
+        elsif s_sync_ready = 3 and
+              s_scl_prev = '1' and s_scl_sync = '1' and
               s_sda_prev = '1' and s_sda_sync = '0' then
           s_bus_busy  <= '1';
           s_stop_seen <= '0';
+          s_assume_ok <= '0';
           s_free_cnt  <= 0;
-        elsif s_scl_sync = '1' and
+        elsif s_sync_ready = 3 and
+              s_scl_prev = '1' and s_scl_sync = '1' and
               s_sda_prev = '0' and s_sda_sync = '1' then
           s_bus_busy  <= '1';
           s_stop_seen <= '1';
+          s_assume_ok <= '1';
           s_free_cnt  <= 0;
         elsif s_scl_sync = '0' or s_sda_sync = '0' then
           s_bus_busy  <= '1';
@@ -332,7 +379,9 @@ begin
           s_free_cnt  <= 0;
         elsif s_bus_busy = '0' then
           s_free_cnt <= C_BUF_CYCLES;
-        elsif s_stop_seen = '1' or bus_assume_free_i = '1' then
+        elsif s_stop_seen = '1' or
+              (bus_assume_free_i = '1' and
+               (g_single_controller or s_assume_ok = '1')) then
           if s_free_cnt = C_BUF_CYCLES - 1 then
             s_bus_busy <= '0';
             s_free_cnt <= C_BUF_CYCLES;
@@ -343,11 +392,18 @@ begin
           s_bus_busy <= '1';
           s_free_cnt <= 0;
         end if;
+        s_scl_prev <= s_scl_sync;
         s_sda_prev <= s_sda_sync;
       end if;
     end if;
   end process proc_bus_status;
 
+  -- Clock synchronization: every timed HIGH phase of a START or a bit ends
+  -- when its timer expires or as soon as synchronized SCL falls. The controller
+  -- then holds SCL LOW for its own LOW interval, so contending controllers stay
+  -- on the same bit whatever their requested frequencies are. This requires the
+  -- minimum clk_i frequency for a shared bus given in the README, which cannot
+  -- be checked here.
   proc_controller : process(clk_i)
   begin
     if rising_edge(clk_i) then
@@ -390,7 +446,7 @@ begin
               elsif cmd_stop_only_i = '1' then
                 s_scl_low <= '1';
                 s_sda_low <= '1';
-                s_timer   <= C_DATA_SETUP - 1;
+                s_timer   <= C_LOW_REMAIN - 1;
                 s_state   <= st_stop_only_low;
               elsif cmd_start_i = '1' and s_owned = '0' then
                 s_scl_low <= '0';
@@ -415,7 +471,10 @@ begin
             end if;
 
           when st_wait_free =>
-            if s_bus_busy = '0' then
+            -- s_bus_busy lags the sampled lines by one clock period. The
+            -- synchronizer latency remains: below the shared-bus minimum clock,
+            -- START can still follow another controller's SCL fall.
+            if s_bus_busy = '0' and s_scl_sync = '1' and s_sda_sync = '1' then
               s_sda_low <= '1';
               s_owned   <= '1';
               s_timer   <= C_START_HOLD - 1;
@@ -423,7 +482,7 @@ begin
             end if;
 
           when st_start_hold =>
-            if s_timer = 0 then
+            if s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_cmd_read = '1' then
                 s_timer <= C_DATA_HOLD - 1;
@@ -446,18 +505,34 @@ begin
 
           when st_rep_wait =>
             if s_scl_sync = '1' then
-              s_timer <= C_REPEAT_SETUP - 1;
-              s_state <= st_rep_setup;
+              if s_sda_sync = '0' then
+                -- SDA was already LOW when SCL rose: another device sends zero.
+                s_scl_low      <= '0';
+                s_sda_low      <= '0';
+                s_owned        <= '0';
+                rsp_arb_lost_o <= '1';
+                rsp_valid_o    <= '1';
+                s_state        <= st_response;
+              else
+                s_timer <= C_REPEAT_SETUP - 1;
+                s_state <= st_rep_setup;
+              end if;
             end if;
 
           when st_rep_setup =>
-            if s_sda_sync = '0' then
-              s_scl_low        <= '0';
-              s_sda_low        <= '0';
-              s_owned          <= '0';
-              rsp_arb_lost_o   <= '1';
-              rsp_valid_o      <= '1';
-              s_state          <= st_response;
+            if s_scl_sync = '0' then
+              -- The HIGH phase ended before START. Prepare it again.
+              s_scl_low <= '1';
+              s_timer   <= C_LOW_CYCLES - 1;
+              s_state   <= st_rep_low;
+            elsif s_sda_sync = '0' then
+              -- Another device pulled SDA LOW while SCL is HIGH. This is the
+              -- repeated START of a synchronized controller only if SCL falls
+              -- while SDA is still LOW. Wait without driving either line and
+              -- without ownership, so that an SDA rise is still recognized as
+              -- a STOP.
+              s_owned <= '0';
+              s_state <= st_rep_join;
             elsif s_timer = 0 then
               s_sda_low <= '1';
               s_timer   <= C_START_HOLD - 1;
@@ -466,8 +541,29 @@ begin
               s_timer <= s_timer - 1;
             end if;
 
+          when st_rep_join =>
+            -- No timer ends this wait: a local decision could overlook an SDA
+            -- rise that is still in the synchronizer. SDA held LOW with SCL
+            -- HIGH therefore keeps the command waiting.
+            if s_sda_high = '1' then
+              -- SDA rose while SCL was HIGH: a STOP or a disturbance.
+              rsp_arb_lost_o <= '1';
+              rsp_valid_o    <= '1';
+              s_state        <= st_response;
+            elsif s_scl_sync = '0' then
+              -- Join the repeated START and arbitrate on the byte.
+              s_scl_low <= '1';
+              s_owned   <= '1';
+              s_timer   <= C_DATA_HOLD - 1;
+              if s_cmd_read = '1' then
+                s_state <= st_read_hold;
+              else
+                s_state <= st_write_hold;
+              end if;
+            end if;
+
           when st_rep_hold =>
-            if s_timer = 0 then
+            if s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_cmd_read = '1' then
                 s_timer <= C_DATA_HOLD - 1;
@@ -508,14 +604,14 @@ begin
             end if;
 
           when st_write_high =>
-            if s_shift(s_bit_index) = '1' and s_sda_sync = '0' then
+            if s_shift(s_bit_index) = '1' and s_sda_high = '0' then
               s_scl_low       <= '0';
               s_sda_low       <= '0';
               s_owned         <= '0';
               rsp_arb_lost_o  <= '1';
               rsp_valid_o     <= '1';
               s_state         <= st_response;
-            elsif s_timer = 0 then
+            elsif s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               if s_bit_index = 0 then
                 s_timer <= C_DATA_HOLD - 1;
@@ -553,8 +649,8 @@ begin
             end if;
 
           when st_wack_high =>
-            if s_timer = 0 then
-              rsp_nack_o <= s_sda_sync;
+            if s_timer = 0 or s_scl_sync = '0' then
+              rsp_nack_o <= s_sda_high;
               s_scl_low  <= '1';
               s_timer    <= C_DATA_HOLD - 1;
               s_state    <= st_wdone_hold;
@@ -613,11 +709,11 @@ begin
             end if;
 
           when st_read_high =>
-            if s_timer = 0 then
-              s_shift(s_bit_index) <= s_sda_sync;
+            if s_timer = 0 or s_scl_sync = '0' then
+              s_shift(s_bit_index) <= s_sda_high;
               s_scl_low            <= '1';
               if s_bit_index = 0 then
-                rsp_data_o <= s_shift(7 downto 1) & s_sda_sync;
+                rsp_data_o <= s_shift(7 downto 1) & s_sda_high;
                 s_timer    <= C_DATA_HOLD - 1;
                 s_state    <= st_rack_hold;
               else
@@ -657,14 +753,14 @@ begin
             end if;
 
           when st_rack_high =>
-            if s_cmd_nack = '1' and s_sda_sync = '0' then
+            if s_cmd_nack = '1' and s_sda_high = '0' then
               s_scl_low       <= '0';
               s_sda_low       <= '0';
               s_owned         <= '0';
               rsp_arb_lost_o  <= '1';
               rsp_valid_o     <= '1';
               s_state         <= st_response;
-            elsif s_timer = 0 then
+            elsif s_timer = 0 or s_scl_sync = '0' then
               s_scl_low <= '1';
               s_timer   <= C_DATA_HOLD - 1;
               s_state   <= st_rdone_hold;

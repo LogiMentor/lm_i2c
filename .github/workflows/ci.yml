@@ -104,7 +104,7 @@ jobs:
   regression-ubuntu:
     name: I2C core and sequencer regression (Ubuntu)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -341,7 +341,7 @@ jobs:
   regression-windows:
     name: I2C core and sequencer regression (Windows)
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         shell: pwsh
